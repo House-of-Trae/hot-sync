@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><title>PrivateNexus mark</title>
+<defs>
+  <linearGradient id="G" x1="0" y1="20" x2="128" y2="108" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22C55E"/><stop offset=".5" stop-color="#06B6D4"/><stop offset="1" stop-color="#3B82F6"/></linearGradient>
+  <!-- masks live in the links' own (skewed) space: no transform of their own -->
+  <mask id="mL" maskUnits="userSpaceOnUse" x="-40" y="-10" width="220" height="150"><rect x="-40" y="-10" width="220" height="150" fill="#fff"/><rect x="66" y="30" width="16" height="24" fill="#000"/></mask>
+  <mask id="mR" maskUnits="userSpaceOnUse" x="-40" y="-10" width="220" height="150"><rect x="-40" y="-10" width="220" height="150" fill="#fff"/><rect x="46" y="74" width="16" height="24" fill="#000"/></mask>
+</defs>
+<g transform="translate(14 0) skewX(-12)" fill="none" stroke="url(#G)" stroke-width="13">
+  <!-- left link passes UNDER the right link's top edge (cut at its right side), OVER the right link's left side at the bottom -->
+  <rect x="12" y="26" width="62" height="60" rx="16" mask="url(#mL)"/>
+  <rect x="54" y="42" width="62" height="60" rx="16" mask="url(#mR)"/>
+</g>
+</svg>
