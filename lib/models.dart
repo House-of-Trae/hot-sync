@@ -10,8 +10,10 @@ class Summary {
   final DateTime? newestBackup;
   final int backupsLast26h;
   final List<Signal> overdue;
+  final List<SilencedAlert> silenced;
+  final bool canOperate, canAdmin;
 
-  Summary({this.generatedAt, this.servicesTotal = 0, this.servicesByStatus = const {}, this.alertsSourceOk = true,
+  Summary({this.silenced = const [], this.canOperate = false, this.canAdmin = false, this.generatedAt, this.servicesTotal = 0, this.servicesByStatus = const {}, this.alertsSourceOk = true,
       this.alertCounts = const {}, this.alerts = const [], this.signals = const [], this.newestBackup,
       this.backupsLast26h = 0, this.overdue = const []});
 
@@ -44,23 +46,65 @@ class Summary {
       newestBackup: _t(bk['newest']),
       backupsLast26h: (bk['last_26h'] as num?)?.toInt() ?? 0,
       overdue: ((bk['overdue'] as List?) ?? []).map((s) => Signal.fromJson(s as Map)).toList(),
+      silenced: ((al['silenced'] as List?) ?? []).map((s) => SilencedAlert.fromJson(s as Map)).toList(),
+      canOperate: ((j['can'] as Map?) ?? {})['operate'] == true,
+      canAdmin: ((j['can'] as Map?) ?? {})['admin'] == true,
     );
   }
 }
 
 class AlertItem {
-  final String name, level, message, source;
+  final String id, name, level, message, source;
   final String? instance;
   final DateTime? since;
-  AlertItem({required this.name, required this.level, this.message = '', this.source = '', this.instance, this.since});
-  factory AlertItem.fromJson(Map j) => AlertItem(name: '${j['name'] ?? 'Alert'}', level: '${j['level'] ?? 'warning'}',
+  AlertItem({this.id = '', required this.name, required this.level, this.message = '', this.source = '', this.instance, this.since});
+  factory AlertItem.fromJson(Map j) => AlertItem(id: '${j['id'] ?? ''}', name: '${j['name'] ?? 'Alert'}', level: '${j['level'] ?? 'warning'}',
       message: '${j['message'] ?? ''}', source: '${j['source'] ?? ''}', instance: j['instance']?.toString(), since: Summary._t(j['since']));
 }
 
 class Signal {
-  final String type, severity, service, detail;
+  final String id, type, severity, service, detail;
   final DateTime? firedAt;
-  Signal({this.type = '', this.severity = '', this.service = '', this.detail = '', this.firedAt});
-  factory Signal.fromJson(Map j) => Signal(type: '${j['type'] ?? ''}', severity: '${j['severity'] ?? ''}',
-      service: '${j['service'] ?? ''}', detail: '${j['detail'] ?? ''}', firedAt: Summary._t(j['fired_at']));
+  final bool acknowledged;
+  Signal({this.id = '', this.type = '', this.severity = '', this.service = '', this.detail = '', this.firedAt, this.acknowledged = false});
+  factory Signal.fromJson(Map j) => Signal(id: '${j['id'] ?? ''}', type: '${j['type'] ?? ''}', severity: '${j['severity'] ?? ''}',
+      service: '${j['service'] ?? ''}', detail: '${j['detail'] ?? ''}', firedAt: Summary._t(j['fired_at']), acknowledged: j['acknowledged'] == true);
+}
+
+class SilencedAlert {
+  final String id, name, silenceId, reason, by;
+  final String? instance;
+  final DateTime? until;
+  SilencedAlert({required this.id, required this.name, required this.silenceId, this.reason = '', this.by = '', this.instance, this.until});
+  factory SilencedAlert.fromJson(Map j) => SilencedAlert(id: '${j['id']}', name: '${j['name'] ?? ''}', silenceId: '${j['silence_id']}',
+      reason: '${j['reason'] ?? ''}', by: '${j['by'] ?? ''}', instance: j['instance']?.toString(), until: Summary._t(j['until']));
+}
+
+class ServiceItem {
+  final String id, name, status, container;
+  final bool restartable;
+  ServiceItem({required this.id, required this.name, required this.status, this.container = '', this.restartable = false});
+  factory ServiceItem.fromJson(Map j) => ServiceItem(id: '${j['id']}', name: '${j['name'] ?? ''}', status: '${j['status'] ?? 'unknown'}',
+      container: '${j['container_name'] ?? ''}', restartable: j['restartable'] == true);
+}
+
+class ApprovalRequest {
+  final String id, service, action, proposedBy;
+  final DateTime? proposedAt, expiresAt;
+  ApprovalRequest({required this.id, this.service = '', this.action = '', this.proposedBy = '', this.proposedAt, this.expiresAt});
+  factory ApprovalRequest.fromJson(Map j) => ApprovalRequest(id: '${j['id']}', service: '${j['service_name'] ?? ''}', action: '${j['action_type'] ?? ''}',
+      proposedBy: '${j['proposed_by'] ?? ''}', proposedAt: Summary._t(j['proposed_at']), expiresAt: Summary._t(j['expires_at']));
+}
+
+class AppUpdate {
+  final String requestId, name, slug, blocked;
+  final int newerImages, newerVersions;
+  AppUpdate({required this.requestId, required this.name, this.slug = '', this.blocked = '', this.newerImages = 0, this.newerVersions = 0});
+  bool get canUpdateNow => blocked.isEmpty && newerImages > 0;
+  factory AppUpdate.fromJson(Map j) {
+    final u = (j['updates'] as Map?) ?? {};
+    return AppUpdate(requestId: '${j['request_id']}', name: '${j['app_name'] ?? j['slug'] ?? ''}', slug: '${j['slug'] ?? ''}',
+        blocked: j['can_upgrade'] == null ? '' : '${j['can_upgrade']}', newerImages: (u['count'] as num?)?.toInt() ?? 0,
+        newerVersions: (u['versions'] as num?)?.toInt() ?? 0);
+  }
 }

@@ -4,9 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'api.dart';
 import 'auth.dart';
+import 'controls.dart';
 import 'lock.dart';
 import 'models.dart';
+import 'screens/approvals.dart';
 import 'screens/home.dart';
+import 'screens/services.dart';
+import 'screens/updates.dart';
 import 'screens/settings.dart';
 import 'screens/sign_in.dart';
 import 'theme.dart';
@@ -35,6 +39,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   final auth = AuthService();
   final lock = AppLock();
   late Api api;
+  late Controls controls;
+  int tab = 0;
   String version = '';
   Stage stage = Stage.starting;
   Summary? summary;
@@ -64,6 +70,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     final info = await PackageInfo.fromPlatform();
     version = info.version;
     api = Api(auth, appVersion: version);
+    controls = Controls(api, lock, onChanged: _load, onSignedOut: (m) => setState(() { stage = Stage.signedOut; signInError = m; summary = null; }));
     deviceName = await _deviceName();
     lockOn = await auth.lockEnabled;
     lockAvailable = await lock.available();
@@ -162,10 +169,27 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
           FilledButton(onPressed: _unlock, child: const Text('Unlock')),
         ])));
       case Stage.ready:
-        return HomeScreen(summary: summary, error: error, notice: notice, onDismissNotice: () => setState(() => notice = null), onRefresh: _load,
-            onSettings: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(
-                name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
-                lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock))));
+        final s = summary;
+        final admin = s?.canAdmin ?? false;
+        final pages = <(String, IconData, Widget)>[
+          ('Home', Icons.dashboard_outlined, HomeScreen(summary: summary, error: error, notice: notice, controls: controls,
+              onDismissNotice: () => setState(() => notice = null), onRefresh: _load,
+              onSettings: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(
+                  name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
+                  lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock))))),
+          ('Services', Icons.dns_outlined, ServicesScreen(api: api, controls: controls, canOperate: s?.canOperate ?? false)),
+          if (admin) ('Approvals', Icons.fact_check_outlined, ApprovalsScreen(api: api, controls: controls)),
+          if (admin) ('Updates', Icons.system_update_alt, UpdatesScreen(api: api, controls: controls)),
+        ];
+        final i = tab < pages.length ? tab : 0;
+        return Scaffold(
+          body: pages[i].$3,
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: i, backgroundColor: Brand.navy, indicatorColor: Brand.blue.withValues(alpha: 0.25),
+            onDestinationSelected: (n) => setState(() => tab = n),
+            destinations: [for (final p in pages) NavigationDestination(icon: Icon(p.$2), label: p.$1)],
+          ),
+        );
     }
   }
 }

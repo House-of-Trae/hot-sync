@@ -5,7 +5,7 @@ in exactly like the app: Authorization Code + PKCE S256 through the Keycloak log
 app scheme (caught, not followed), offline_access. Then: register a device, /me, /summary, list devices, revoke this
 device, and prove PN refuses it afterwards; refresh-token renewal; web-client tokens refused. The user is deleted in
 `finally`; the test device stays in PN as a REVOKED row named "E2E test (revoked)"."""
-import base64, hashlib, html, http.cookiejar, json, re, secrets, string, sys, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, html, http.cookiejar, json, re, secrets, string, subprocess, sys, urllib.error, urllib.parse, urllib.request
 KC, REALM, CID = "https://auth.house-of-trae.com", "privatenexus", "hot-sync"
 ISS = f"{KC}/realms/{REALM}"; REDIRECT = "net.privatenexus.hotsync:/oauthredirect"; PN = "https://app.privatenexus.net"
 fails = 0
@@ -27,6 +27,16 @@ def pn(method, path, token, device=None, body=None):
     try:
         with urllib.request.urlopen(r, timeout=60) as x: return x.status, json.loads(x.read() or b"{}")
     except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+
+def _pnsql(sql):
+    r = subprocess.run(["ssh", "hot-pn", f"docker exec privatenexus-db psql -U privatenexus -d privatenexus -tAc \"{sql}\""], capture_output=True, text=True, timeout=60)
+    return r.stdout.strip()
+def SILENCE_ID_LOOKUP():
+    v = _pnsql("SELECT id FROM alert_silences WHERE alert_id = 'e2e:hot-sync-test' AND expires_at > NOW() ORDER BY id DESC LIMIT 1")
+    return v or None
+def AUDIT_LOOKUP():
+    v = _pnsql("SELECT count(*) FROM audit_log WHERE ts > NOW() - INTERVAL '10 minutes' AND detail::text LIKE '%hot-sync%' AND detail::text LIKE '%E2E test%'")
+    return (v or "0") != "0"
 uid = None
 try:
     upw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(18)) + "!aA1"
@@ -60,6 +70,30 @@ try:
         "client_id": CID, "refresh_token": t["refresh_token"]}).encode(), timeout=20))
     st, _ = pn("GET", "/api/mobile/summary", r["access_token"], dev); ok(st == 200, f"refreshed token works ({st})")
     st, b = pn("GET", "/api/mobile/devices", at, dev); ok(st == 200 and any(d["current"] for d in b["devices"]), "device list marks this device as current")
+    # --- phase 1 (6.32.0): controls through PN's existing routes ---
+    st, b = pn("GET", "/api/mobile/summary", at, dev); ok(b.get("can") == {"operate": False, "admin": False}, f"viewer: summary says no controls ({b.get('can')})")
+    st, _ = pn("POST", "/api/actions/run/v2", at, dev, {"action": "restart", "containerId": "nonexistent-e2e"}); ok(st == 403, f"viewer: restart refused by PN's role check ({st})")
+    st, _ = pn("GET", "/api/actions/requests?status=pending", at, dev); ok(st == 403, f"viewer: approvals list refused ({st})")
+    st, _ = pn("POST", "/api/actions/rollback", at, dev, {}); ok(st == 403, f"route not on the app allowlist refused by the gate ({st})")
+    kc("POST", f"/users/{uid}/role-mappings/realm", [kc("GET", "/roles/operator")])
+    t2 = json.load(urllib.request.urlopen(f"{ISS}/protocol/openid-connect/token", urllib.parse.urlencode({"grant_type": "refresh_token",
+        "client_id": CID, "refresh_token": t["refresh_token"]}).encode(), timeout=20)); at2 = t2["access_token"]
+    st, b = pn("GET", "/api/mobile/summary", at2, dev); ok(b.get("can", {}).get("operate") is True, f"operator: summary offers controls ({b.get('can')})")
+    st, b = pn("POST", "/api/alerts/silences", at2, dev, {"alert_id": "e2e:hot-sync-test", "hours": 1, "reason": "HoT Sync e2e test (removed at once)"})
+    ok(st == 200 and b.get("ok"), f"operator: silence created through the app ({st})")
+    st, b = pn("GET", "/api/mobile/summary", at2, dev)
+    sil_id = None
+    st2, feed = 0, None
+    try:
+        r = urllib.request.Request(PN + "/api/alerts/silences", headers={"Authorization": f"Bearer {at2}", "X-PN-Device": dev})
+        urllib.request.urlopen(r, timeout=20)
+    except urllib.error.HTTPError as e: st2 = e.code
+    ok(st2 == 403, f"GET silences is not on the app allowlist ({st2})")
+    sil_id = SILENCE_ID_LOOKUP()
+    ok(sil_id is not None, f"silence stored in PN (id {sil_id})")
+    if sil_id:
+        st, _ = pn("DELETE", f"/api/alerts/silences/{sil_id}", at2, dev); ok(st == 200, f"operator: silence removed through the app ({st})")
+    ok(AUDIT_LOOKUP(), "audit log marks the silence as from HoT Sync with the device name")
     st, _ = pn("DELETE", f"/api/mobile/devices/{dev}", at, dev); ok(st == 200, f"device removed from the app ({st})")
     st, b = pn("GET", "/api/mobile/summary", at, dev); ok(st == 401 and b.get("code") == "device_revoked", f"removed device refused at once ({st} {b.get('code')})")
     st, _ = pn("GET", "/api/services", at); ok(st in (401, 302, 403), f"app token is useless outside /api/mobile ({st})")

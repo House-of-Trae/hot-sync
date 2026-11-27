@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../controls.dart';
 import '../models.dart';
 import '../theme.dart';
 
@@ -19,7 +20,43 @@ class HomeScreen extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final VoidCallback onSettings;
   final VoidCallback? onDismissNotice;
-  const HomeScreen({super.key, required this.summary, required this.onRefresh, required this.onSettings, this.error, this.notice, this.onDismissNotice});
+  final Controls? controls;
+  const HomeScreen({super.key, required this.summary, required this.onRefresh, required this.onSettings, this.error, this.notice, this.onDismissNotice, this.controls});
+
+  // Silence an alert (operator): how long + why, then the usual confirm + fingerprint.
+  Future<void> _silence(BuildContext context, AlertItem a) async {
+    final reason = TextEditingController();
+    int hours = 4;
+    final go = await showModalBottomSheet<bool>(context: context, isScrollControlled: true, backgroundColor: Brand.slate, builder: (c) => StatefulBuilder(
+      builder: (c, set) => Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.of(c).viewInsets.bottom),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Silence: ${a.name}${a.instance != null ? ' · ${a.instance}' : ''}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, children: [1, 4, 24, 72].map((h) => ChoiceChip(label: Text(h < 24 ? '$h h' : '${h ~/ 24} day${h > 24 ? 's' : ''}'),
+              selected: hours == h, onSelected: (_) => set(() => hours = h))).toList()),
+          const SizedBox(height: 12),
+          TextField(controller: reason, decoration: const InputDecoration(labelText: 'Why (shown in PrivateNexus)', border: OutlineInputBorder())),
+          const SizedBox(height: 14),
+          FilledButton(onPressed: () => Navigator.pop(c, reason.text.trim().isNotEmpty), child: const Text('Silence')),
+        ]),
+      ),
+    ));
+    if (go != true || !context.mounted) return;
+    await controls!.run(context, title: 'Silence ${a.name}', body: 'No notifications for this alert for $hours h. It still shows in PrivateNexus as silenced.',
+        confirm: 'Silence', action: () async { await controls!.api.silence(a.id, hours, reason.text.trim()); return 'Silenced for $hours h.'; });
+  }
+
+  Future<void> _signal(BuildContext context, Signal x) async {
+    final what = await showModalBottomSheet<String>(context: context, backgroundColor: Brand.slate, builder: (c) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      ListTile(title: Text(x.service.isEmpty ? x.type : x.service), subtitle: Text(x.detail)),
+      if (!x.acknowledged) ListTile(leading: const Icon(Icons.visibility_outlined), title: const Text('Acknowledge'), subtitle: const Text('You have seen it; it stays open'), onTap: () => Navigator.pop(c, 'ack')),
+      ListTile(leading: const Icon(Icons.check_circle_outline), title: const Text('Resolve'), subtitle: const Text('It is fixed; close the signal'), onTap: () => Navigator.pop(c, 'resolve')),
+    ])));
+    if (what == null || !context.mounted) return;
+    await controls!.run(context, title: '${what == 'ack' ? 'Acknowledge' : 'Resolve'} signal', body: '${x.service}: ${x.detail}',
+        confirm: what == 'ack' ? 'Acknowledge' : 'Resolve', action: () async { await controls!.api.signal(x.id, what); return what == 'ack' ? 'Acknowledged.' : 'Resolved.'; });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -65,11 +102,22 @@ class HomeScreen extends StatelessWidget {
               if (!s.alertsSourceOk) const _Banner(text: 'Some alert sources could not be read just now.', colour: Brand.muted),
               if (s.alerts.isEmpty) const _Empty('No alerts firing.'),
               ...s.alerts.map((a) => _Row(title: a.instance != null ? '${a.name} · ${a.instance}' : a.name,
-                  sub: a.message.isNotEmpty ? a.message : a.source, colour: levelColour(a.level), trailing: ago(a.since))),
+                  sub: a.message.isNotEmpty ? a.message : a.source, colour: levelColour(a.level), trailing: ago(a.since),
+                  onTap: s.canOperate && controls != null && a.id.isNotEmpty ? () => _silence(context, a) : null)),
+              if (s.silenced.isNotEmpty) ...[
+                const _Heading('Silenced'),
+                ...s.silenced.map((x) => _Row(title: x.instance != null ? '${x.name} · ${x.instance}' : x.name,
+                    sub: '${x.reason} -- by ${x.by}, until ${x.until != null ? '${x.until!.day}/${x.until!.month} ${x.until!.hour.toString().padLeft(2, '0')}:${x.until!.minute.toString().padLeft(2, '0')}' : '?'}',
+                    colour: Brand.muted, onTap: s.canOperate && controls != null ? () => controls!.run(context, title: 'Unsilence ${x.name}',
+                        body: 'Notifications for this alert start again.', confirm: 'Unsilence',
+                        action: () async { await controls!.api.unsilence(x.silenceId); return 'Unsilenced.'; }) : null)),
+              ],
               const _Heading('Signals'),
               if (s.signals.where((x) => x.type != 'backup_overdue').isEmpty) const _Empty('No open signals.'),
               ...s.signals.where((x) => x.type != 'backup_overdue').map((x) =>
-                  _Row(title: x.service.isEmpty ? x.type : x.service, sub: x.detail, colour: levelColour(x.severity), trailing: ago(x.firedAt))),
+                  _Row(title: x.service.isEmpty ? x.type : x.service, sub: '${x.acknowledged ? '(acknowledged) ' : ''}${x.detail}',
+                      colour: levelColour(x.severity), trailing: ago(x.firedAt),
+                      onTap: s.canOperate && controls != null && x.id.isNotEmpty ? () => _signal(context, x) : null)),
               const SizedBox(height: 16),
               Text('Updated ${ago(s.generatedAt)} · pull down to refresh', textAlign: TextAlign.center,
                   style: const TextStyle(color: Brand.muted, fontSize: 12)),
@@ -133,11 +181,12 @@ class _Row extends StatelessWidget {
   final String title, sub;
   final Color colour;
   final String? trailing;
-  const _Row({required this.title, required this.sub, required this.colour, this.trailing});
+  final VoidCallback? onTap;
+  const _Row({required this.title, required this.sub, required this.colour, this.trailing, this.onTap});
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
-        child: Card(child: Padding(
+        child: Card(clipBehavior: Clip.antiAlias, child: InkWell(onTap: onTap, child: Padding(
           padding: const EdgeInsets.all(12),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Container(width: 4, height: 36, decoration: BoxDecoration(color: colour, borderRadius: BorderRadius.circular(2))),
@@ -147,8 +196,9 @@ class _Row extends StatelessWidget {
               if (sub.isNotEmpty) Text(sub, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Brand.muted, fontSize: 13)),
             ])),
             if (trailing != null) Text(trailing!, style: const TextStyle(color: Brand.muted, fontSize: 11)),
+            if (onTap != null) const Icon(Icons.chevron_right, size: 18, color: Brand.muted),
           ]),
-        )),
+        ))),
       );
 }
 

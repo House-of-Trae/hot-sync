@@ -44,6 +44,49 @@ class Api {
     return Summary.fromJson(await _check(r));
   }
 
+  Uri _u(String p) => Uri.parse('${AppConfig.pnBaseUrl}$p');
+
+  // ---- phase 1: controls. Each call is PN's own route; PN's role checks, action policy and audit decide. ----
+  Future<List<ServiceItem>> services() async =>
+      (((await _check(await _http.get(_u('/api/mobile/services'), headers: await _headers())))['services'] as List?) ?? [])
+          .map((s) => ServiceItem.fromJson(s as Map)).toList();
+
+  /// Restart through the action policy. Returns a plain sentence for the user.
+  Future<ActionResult> restart(ServiceItem s, {bool force = false}) async {
+    final r = await _http.post(_u('/api/actions/run/v2'), headers: await _headers(),
+        body: jsonEncode({'action': 'restart', 'containerId': s.container, 'service_id': s.id, 'force': force}));
+    Map<String, dynamic> b;
+    try { b = jsonDecode(r.body) as Map<String, dynamic>; } catch (_) { b = {}; }
+    if (r.statusCode == 409 && b['blast_radius'] == true) {
+      final deps = ((b['hard_deps'] as List?) ?? []).map((d) => d is Map ? '${d['name'] ?? d['slug'] ?? d}' : '$d').join(', ');
+      return ActionResult(false, '${s.name} has services that depend on it${deps.isEmpty ? '' : ': $deps'}. Restart anyway?', needsForce: true);
+    }
+    if (r.statusCode == 202 && b['queued'] == true) return ActionResult(true, 'Needs approval: queued as request #${b['requestId']}.');
+    final body = await _check(r);
+    return ActionResult(true, '${s.name} restarted.${body['message'] != null ? ' ${body['message']}' : ''}');
+  }
+
+  Future<List<ApprovalRequest>> approvals() async =>
+      (((await _check(await _http.get(_u('/api/actions/requests?status=pending'), headers: await _headers())))['requests'] as List?) ?? [])
+          .map((r) => ApprovalRequest.fromJson(r as Map)).toList();
+  Future<void> decide(String id, bool approve) async =>
+      _check(await _http.post(_u('/api/actions/requests/$id/${approve ? 'approve' : 'reject'}'), headers: await _headers(), body: '{}'));
+
+  Future<void> silence(String alertId, int hours, String reason) async => _check(await _http.post(_u('/api/alerts/silences'),
+      headers: await _headers(), body: jsonEncode({'alert_id': alertId, 'hours': hours, 'reason': reason})));
+  Future<void> unsilence(String silenceId) async =>
+      _check(await _http.delete(_u('/api/alerts/silences/$silenceId'), headers: await _headers()));
+
+  Future<void> signal(String id, String what) async =>   // what = ack | resolve
+      _check(await _http.post(_u('/api/intelligence/signals/$id/$what'), headers: await _headers(), body: '{}'));
+
+  Future<List<AppUpdate>> appUpdates() async =>
+      (((await _check(await _http.get(_u('/api/catalogue/deployments'), headers: await _headers())))['deployments'] as List?) ?? [])
+          .map((d) => AppUpdate.fromJson(d as Map)).where((u) => u.newerImages > 0 || u.newerVersions > 0).toList();
+  /// Same-version newer images only; version bumps (majors need the release notes) stay on the web.
+  Future<void> upgrade(AppUpdate u) async =>
+      _check(await _http.post(_u('/api/catalogue/deployments/${u.requestId}/upgrade'), headers: await _headers(), body: '{}'));
+
   Future<Map<String, dynamic>> me() async =>
       _check(await _http.get(Uri.parse('${AppConfig.pnBaseUrl}/api/mobile/me'), headers: await _headers()));
 
@@ -55,6 +98,12 @@ class Api {
       await _http.delete(Uri.parse('${AppConfig.pnBaseUrl}/api/mobile/devices/$id'), headers: await _headers());
     } catch (_) {/* signing out locally anyway */}
   }
+}
+
+class ActionResult {
+  final bool ok, needsForce;
+  final String message;
+  ActionResult(this.ok, this.message, {this.needsForce = false});
 }
 
 class ApiError implements Exception {
