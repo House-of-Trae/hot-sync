@@ -15,10 +15,11 @@ Color levelColour(String l) => switch (l) { 'critical' => Brand.red, 'high' => B
 
 class HomeScreen extends StatelessWidget {
   final Summary? summary;
-  final String? error;
+  final String? error, notice;
   final Future<void> Function() onRefresh;
   final VoidCallback onSettings;
-  const HomeScreen({super.key, required this.summary, required this.onRefresh, required this.onSettings, this.error});
+  final VoidCallback? onDismissNotice;
+  const HomeScreen({super.key, required this.summary, required this.onRefresh, required this.onSettings, this.error, this.notice, this.onDismissNotice});
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +35,14 @@ class HomeScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
           children: [
+            if (notice != null) Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Card(child: ListTile(
+                leading: const Icon(Icons.fingerprint, color: Brand.blueLight),
+                title: Text(notice!, style: const TextStyle(fontSize: 14)),
+                trailing: IconButton(icon: const Icon(Icons.close, size: 18), onPressed: onDismissNotice, tooltip: 'Dismiss'),
+              )),
+            ),
             if (error != null) _Banner(text: error!, colour: Brand.amber),
             if (s == null && error == null) const Padding(padding: EdgeInsets.only(top: 80), child: Center(child: CircularProgressIndicator())),
             if (s != null) ...[

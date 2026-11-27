@@ -21,6 +21,9 @@ class AuthService {
   Future<String?> get deviceId => _storage.read(key: _kDevice);
   Future<void> setDeviceId(String id) => _storage.write(key: _kDevice, value: id);
   Future<String?> get displayName => _storage.read(key: _kName);
+  // App lock on by default; only off when the user switched it off (after proving it is them).
+  Future<bool> get lockEnabled async => (await _storage.read(key: 'lock_enabled')) != 'false';
+  Future<void> setLockEnabled(bool on) => _storage.write(key: 'lock_enabled', value: on ? 'true' : 'false');
 
   Future<void> signIn() async {
     final r = await _appAuth.authorizeAndExchangeCode(AuthorizationTokenRequest(

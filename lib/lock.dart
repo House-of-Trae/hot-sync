@@ -10,10 +10,15 @@ class AppLock {
   void backgrounded() => _backgroundedAt = DateTime.now();
   bool needsUnlockOnResume() => _backgroundedAt != null && DateTime.now().difference(_backgroundedAt!) > grace;
 
-  Future<bool> unlock() async {
+  /// Does this phone have a fingerprint/face or screen lock the app can use?
+  Future<bool> available() async {
+    try { return await _auth.isDeviceSupported(); } catch (_) { return false; }
+  }
+
+  Future<bool> unlock({String reason = 'Unlock HoT Sync'}) async {
     try {
       if (!await _auth.isDeviceSupported()) return true;   // no screen lock set on the phone: nothing to ask
-      return await _auth.authenticate(localizedReason: 'Unlock HoT Sync', persistAcrossBackgrounding: true);
+      return await _auth.authenticate(localizedReason: reason, persistAcrossBackgrounding: true);
     } catch (_) {
       return false;
     }

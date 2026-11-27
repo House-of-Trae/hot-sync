@@ -38,8 +38,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   String version = '';
   Stage stage = Stage.starting;
   Summary? summary;
-  String? error, signInError, deviceName, role, name;
-  bool busy = false;
+  String? error, signInError, deviceName, role, name, notice;
+  bool busy = false, lockOn = true, lockAvailable = true;
 
   @override
   void initState() {
@@ -54,7 +54,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (s == AppLifecycleState.paused) lock.backgrounded();
-    if (s == AppLifecycleState.resumed && stage == Stage.ready && lock.needsUnlockOnResume()) {
+    if (s == AppLifecycleState.resumed && stage == Stage.ready && lockOn && lock.needsUnlockOnResume()) {
       setState(() => stage = Stage.locked);
       _unlock();
     }
@@ -65,7 +65,10 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     version = info.version;
     api = Api(auth, appVersion: version);
     deviceName = await _deviceName();
+    lockOn = await auth.lockEnabled;
+    lockAvailable = await lock.available();
     if (await auth.isSignedIn && await auth.deviceId != null) {
+      if (!lockOn) { setState(() => stage = Stage.ready); _load(); return; }
       setState(() => stage = Stage.locked);
       await _unlock();
     } else {
@@ -92,6 +95,16 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     try {
       await auth.signIn();
       await api.registerDevice(name: deviceName ?? 'Phone', platform: Platform.isAndroid ? 'android' : '');
+      // 0.1.2: switch the app lock on now, so the user sees it works (Mr. Byrne: "didn't ask me about fingerprint").
+      lockAvailable = await lock.available();
+      if (!lockAvailable) {
+        notice = 'Your phone has no screen lock, so HoT Sync can\'t be locked. Set one in Android settings.';
+      } else if (await lock.unlock(reason: 'Confirm your fingerprint to lock HoT Sync')) {
+        await auth.setLockEnabled(true); lockOn = true;
+        notice = 'App lock is on: HoT Sync asks for your fingerprint when you open it.';
+      } else {
+        notice = 'App lock is on. If the fingerprint didn\'t work, HoT Sync will ask again next time.';
+      }
       setState(() => stage = Stage.ready);
       _load();
     } catch (e) {
@@ -119,6 +132,14 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     }
   }
 
+  /// Turning the lock off needs the fingerprint first; turning it on just confirms it works.
+  Future<bool> _setLock(bool on) async {
+    if (!await lock.unlock(reason: on ? 'Confirm your fingerprint to lock HoT Sync' : 'Confirm it\'s you to turn the app lock off')) return false;
+    await auth.setLockEnabled(on);
+    setState(() => lockOn = on);
+    return true;
+  }
+
   Future<void> _signOut() async {
     await api.removeThisDevice();
     await auth.signOutLocal();
@@ -141,8 +162,10 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
           FilledButton(onPressed: _unlock, child: const Text('Unlock')),
         ])));
       case Stage.ready:
-        return HomeScreen(summary: summary, error: error, onRefresh: _load, onSettings: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => SettingsScreen(name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut))));
+        return HomeScreen(summary: summary, error: error, notice: notice, onDismissNotice: () => setState(() => notice = null), onRefresh: _load,
+            onSettings: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(
+                name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
+                lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock))));
     }
   }
 }
