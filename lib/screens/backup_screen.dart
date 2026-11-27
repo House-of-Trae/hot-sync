@@ -1,0 +1,193 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../backup.dart';
+import '../background.dart';
+import '../hsb.dart';
+import '../lock.dart';
+import '../nextcloud.dart';
+import '../theme.dart';
+import 'home.dart' show ago;
+
+const nextcloudServer = 'https://cloud.privatenexus.net';
+
+class BackupScreen extends StatefulWidget {
+  final AppLock lock;
+  final String deviceName, deviceId, appVersion;
+  const BackupScreen({super.key, required this.lock, required this.deviceName, required this.deviceId, required this.appVersion});
+  @override
+  State<BackupScreen> createState() => _BackupState();
+}
+
+class _BackupState extends State<BackupScreen> {
+  NextcloudAccount? acct;
+  bool codeOk = false, busy = false, waiting = false;
+  String? code, msg;
+  Set<Category> enabled = {};
+  Map<Category, CategoryResult> last = {};
+  final confirm = TextEditingController();
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    acct = await BackupStore.nextcloud();
+    codeOk = await BackupStore.codeConfirmed();
+    enabled = await BackupStore.enabled();
+    last = await BackupStore.lastResults();
+    if (await BackupStore.key() == null) await BackupStore.setKey(Hsb.newKey());
+    if (!codeOk) code = Hsb.recoveryCode((await BackupStore.key())!);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _connect() async {
+    setState(() { busy = true; waiting = true; msg = null; });
+    try {
+      final l = await Nextcloud.startLogin(nextcloudServer);
+      await launchUrl(Uri.parse(l.loginUrl), mode: LaunchMode.externalApplication);
+      NextcloudAccount? a;
+      for (var i = 0; i < 300 && a == null && mounted && waiting; i++) {   // up to 10 minutes
+        await Future.delayed(const Duration(seconds: 2));
+        a = await Nextcloud.poll(l);
+      }
+      if (a == null) { setState(() => msg = waiting ? 'Nextcloud sign-in timed out. Try again.' : null); return; }
+      await BackupStore.setNextcloud(a);
+      final short = widget.deviceId.length >= 8 ? widget.deviceId.substring(0, 8) : widget.deviceId;
+      await BackupStore.setFolderName('HoT Sync/${widget.deviceName.replaceAll(RegExp(r'[^A-Za-z0-9 ._-]'), '')}-$short');
+      setState(() => acct = a);
+    } catch (e) {
+      setState(() => msg = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() { busy = false; waiting = false; });
+    }
+  }
+
+  Future<void> _confirmCode() async {
+    final lastGroup = code!.split('-').last;
+    if (confirm.text.trim().toUpperCase() != lastGroup) { setState(() => msg = 'That doesn\'t match the last group of your code.'); return; }
+    await BackupStore.setCodeConfirmed();
+    setState(() { codeOk = true; code = null; msg = null; });
+  }
+
+  Future<bool> _permission(Category c) async {
+    final p = switch (c) {
+      Category.sms => Permission.sms,
+      Category.calls => Permission.phone,
+      Category.contacts => Permission.contacts,
+      Category.calendar => Permission.calendarFullAccess,
+      Category.apps => null,
+    };
+    if (p == null) return true;
+    final s = await p.request();
+    if (s.isPermanentlyDenied) { await openAppSettings(); return false; }
+    return s.isGranted;
+  }
+
+  Future<void> _toggle(Category c, bool on) async {
+    if (on && !await _permission(c)) { setState(() => msg = 'Android didn\'t grant access for ${c.label}.'); return; }
+    final next = {...enabled}..removeWhere((x) => x == c);
+    if (on) next.add(c);
+    await BackupStore.setEnabled(next);
+    if (next.isNotEmpty) { await scheduleDailyBackup(); } else { await cancelDailyBackup(); }
+    setState(() => enabled = next);
+  }
+
+  Future<void> _backupNow() async {
+    setState(() { busy = true; msg = null; });
+    try {
+      final r = await runBackupNow(appVersion: widget.appVersion);
+      final bad = r.entries.where((e) => !e.value.ok).map((e) => e.key.label).toList();
+      last = await BackupStore.lastResults();
+      setState(() => msg = r.isEmpty ? 'Nothing to back up yet.' : bad.isEmpty ? 'Backup complete.' : 'Backup finished with problems: ${bad.join(', ')}.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _showCode() async {
+    if (!await widget.lock.unlock(reason: 'Show the backup recovery code')) return;
+    final k = await BackupStore.key();
+    if (!mounted || k == null) return;
+    await showDialog(context: context, builder: (c) => AlertDialog(title: const Text('Recovery code'),
+        content: SelectableText(Hsb.recoveryCode(k), style: const TextStyle(fontFamily: 'monospace', fontSize: 16)),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))]));
+  }
+
+  Future<void> _disconnect() async {
+    if (!await widget.lock.unlock(reason: 'Disconnect Nextcloud')) return;
+    try { if (acct != null) await Nextcloud(acct!).revoke(); } catch (_) {}
+    await BackupStore.setNextcloud(null);
+    await cancelDailyBackup();
+    setState(() => acct = null);
+  }
+
+  Widget _step(int n, String title, bool done, Widget body) => Card(child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            CircleAvatar(radius: 12, backgroundColor: done ? Brand.green : Brand.line,
+                child: done ? const Icon(Icons.check, size: 15, color: Colors.white) : Text('$n', style: const TextStyle(fontSize: 12))),
+            const SizedBox(width: 10),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+          ]),
+          const SizedBox(height: 10),
+          body,
+        ]),
+      ));
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = acct != null && codeOk;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Backup')),
+      body: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 28), children: [
+        const Text('Backs up what your other apps don\'t, encrypted on this phone before it leaves it, to your Nextcloud. '
+            'Daily, on Wi-Fi while charging.', style: TextStyle(color: Brand.muted, fontSize: 13)),
+        const SizedBox(height: 12),
+        if (msg != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(msg!, style: const TextStyle(color: Brand.amber))),
+        _step(1, 'Connect Nextcloud', acct != null, acct != null
+            ? Row(children: [Expanded(child: Text('${acct!.user} on cloud.privatenexus.net', style: const TextStyle(color: Brand.muted))),
+                TextButton(onPressed: _disconnect, child: const Text('Disconnect'))])
+            : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text(waiting ? 'Finish signing in to Nextcloud in your browser, then come back here.'
+                    : 'Signs in to your Nextcloud in the browser. HoT Sync gets its own app password, which you can revoke in Nextcloud.',
+                    style: const TextStyle(color: Brand.muted)),
+                const SizedBox(height: 10),
+                waiting ? OutlinedButton(onPressed: () => setState(() => waiting = false), child: const Text('Cancel'))
+                    : FilledButton(onPressed: busy ? null : _connect, child: const Text('Connect Nextcloud')),
+              ])),
+        const SizedBox(height: 10),
+        _step(2, 'Save your recovery code', codeOk, codeOk
+            ? Row(children: [const Expanded(child: Text('Saved. Without it, the backups can\'t be read.', style: TextStyle(color: Brand.muted))),
+                TextButton(onPressed: _showCode, child: const Text('Show'))])
+            : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const Text('Your backups are encrypted with a key that never leaves this phone. Save this code in your personal vault '
+                    'now -- it is the only way to read the backups on a new phone.', style: TextStyle(color: Brand.muted)),
+                const SizedBox(height: 10),
+                if (code != null) Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Brand.navy, borderRadius: BorderRadius.circular(10), border: Border.all(color: Brand.line)),
+                    child: SelectableText(code!, style: const TextStyle(fontFamily: 'monospace', fontSize: 16, height: 1.5))),
+                if (code != null) TextButton.icon(onPressed: () => Clipboard.setData(ClipboardData(text: code!)), icon: const Icon(Icons.copy, size: 16), label: const Text('Copy')),
+                TextField(controller: confirm, textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(labelText: 'Type the last group to confirm you saved it', border: OutlineInputBorder())),
+                const SizedBox(height: 8),
+                FilledButton(onPressed: _confirmCode, child: const Text('I\'ve saved it')),
+              ])),
+        const SizedBox(height: 10),
+        _step(3, 'What to back up', enabled.isNotEmpty, Column(children: [
+          for (final c in Category.values) SwitchListTile(contentPadding: EdgeInsets.zero, value: enabled.contains(c),
+              onChanged: ready ? (v) => _toggle(c, v) : null, title: Text(c.label),
+              subtitle: last[c] == null ? null : Text(last[c]!.ok ? '${last[c]!.items} items · ${(last[c]!.bytes / 1024).ceil()} KB · ${ago(last[c]!.at)}'
+                  : 'Failed ${ago(last[c]!.at)}: ${last[c]!.error ?? ''}', style: TextStyle(color: last[c]!.ok ? Brand.muted : Brand.amber, fontSize: 12)),
+              activeTrackColor: Brand.blue),
+          if (!ready) const Text('Connect Nextcloud and save your code first.', style: TextStyle(color: Brand.muted, fontSize: 12)),
+        ])),
+        const SizedBox(height: 14),
+        FilledButton.icon(onPressed: ready && enabled.isNotEmpty && !busy ? _backupNow : null,
+            icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.backup_outlined),
+            label: Text(busy ? 'Backing up…' : 'Back up now')),
+      ]),
+    );
+  }
+}

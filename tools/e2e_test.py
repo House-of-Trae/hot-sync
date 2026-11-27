@@ -94,6 +94,15 @@ try:
     if sil_id:
         st, _ = pn("DELETE", f"/api/alerts/silences/{sil_id}", at2, dev); ok(st == 200, f"operator: silence removed through the app ({st})")
     ok(AUDIT_LOOKUP(), "audit log marks the silence as from HoT Sync with the device name")
+    # --- phase 2a (6.33.0): backup report ---
+    rep = {"categories": {"sms": {"ok": True, "items": 12, "bytes": 3400, "at": "2026-11-27T22:00:00Z"},
+                          "calls": {"ok": False, "error": "permission not granted on the phone"}}}
+    st, b = pn("POST", "/api/mobile/devices/backup-report", at2, dev, rep); ok(st == 200 and "failures" in b.get("recorded", ""), f"backup report with a failing category recorded ({st} {b.get('recorded')})")
+    row = _pnsql(f"SELECT (backup->>'ok') || '|' || (backup_enabled_at IS NOT NULL) || '|' || (last_backup_at IS NULL) FROM devices WHERE id = '{dev}'")
+    ok(row == "false|true|true", f"PN stored it: not complete, backups switched on, no completed backup yet ({row})")
+    rep["categories"]["calls"] = {"ok": True, "items": 40, "bytes": 2100}
+    st, b = pn("POST", "/api/mobile/devices/backup-report", at2, dev, rep); ok(st == 200 and b.get("recorded") == "backup complete", f"complete run recorded ({b.get('recorded')})")
+    ok(_pnsql(f"SELECT last_backup_at IS NOT NULL FROM devices WHERE id = '{dev}'") == "t", "last completed backup time set")
     st, _ = pn("DELETE", f"/api/mobile/devices/{dev}", at, dev); ok(st == 200, f"device removed from the app ({st})")
     st, b = pn("GET", "/api/mobile/summary", at, dev); ok(st == 401 and b.get("code") == "device_revoked", f"removed device refused at once ({st} {b.get('code')})")
     st, _ = pn("GET", "/api/services", at); ok(st in (401, 302, 403), f"app token is useless outside /api/mobile ({st})")

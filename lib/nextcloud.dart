@@ -1,0 +1,97 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:http/http.dart' as http;
+
+/// Nextcloud for HoT Sync backups: Login Flow v2 (the user signs in in the browser; Nextcloud gives this app its own
+/// app password, revocable under Settings -> Security) and plain WebDAV.
+class NextcloudLogin {
+  final String loginUrl, pollEndpoint, pollToken;
+  NextcloudLogin(this.loginUrl, this.pollEndpoint, this.pollToken);
+}
+
+class NextcloudAccount {
+  final String server, user, appPassword;
+  NextcloudAccount(this.server, this.user, this.appPassword);
+  Map<String, String> toJson() => {'server': server, 'user': user, 'appPassword': appPassword};
+  static NextcloudAccount? fromJson(Map? j) =>
+      j == null || j['server'] == null ? null : NextcloudAccount('${j['server']}', '${j['user']}', '${j['appPassword']}');
+}
+
+class Nextcloud {
+  Nextcloud(this.account, {http.Client? client}) : _http = client ?? http.Client();
+  final NextcloudAccount account;
+  final http.Client _http;
+  static const ua = 'HoT Sync';
+
+  static Future<NextcloudLogin> startLogin(String server, {http.Client? client}) async {
+    final c = client ?? http.Client();
+    final r = await c.post(Uri.parse('$server/index.php/login/v2'), headers: {'User-Agent': ua});
+    if (r.statusCode != 200) throw Exception('Nextcloud did not start a sign-in (HTTP ${r.statusCode})');
+    final j = jsonDecode(r.body) as Map;
+    return NextcloudLogin('${j['login']}', '${j['poll']['endpoint']}', '${j['poll']['token']}');
+  }
+
+  /// Poll until the user finished signing in (null while still waiting).
+  static Future<NextcloudAccount?> poll(NextcloudLogin l, {http.Client? client}) async {
+    final c = client ?? http.Client();
+    final r = await c.post(Uri.parse(l.pollEndpoint), headers: {'User-Agent': ua}, body: {'token': l.pollToken});
+    if (r.statusCode == 404) return null;
+    if (r.statusCode != 200) throw Exception('Nextcloud sign-in failed (HTTP ${r.statusCode})');
+    final j = jsonDecode(r.body) as Map;
+    return NextcloudAccount('${j['server']}', '${j['loginName']}', '${j['appPassword']}');
+  }
+
+  Map<String, String> get _auth => {
+        'Authorization': 'Basic ${base64Encode(utf8.encode('${account.user}:${account.appPassword}'))}',
+        'User-Agent': ua,
+      };
+  Uri _dav(String path) => Uri.parse('${account.server}/remote.php/dav/files/${Uri.encodeComponent(account.user)}/'
+      '${path.split('/').where((p) => p.isNotEmpty).map(Uri.encodeComponent).join('/')}');
+
+  Future<void> _ok(http.BaseResponse r, String what, [List<int> also = const []]) async {
+    if (r.statusCode >= 200 && r.statusCode < 300 || also.contains(r.statusCode)) return;
+    throw Exception('Nextcloud $what failed (HTTP ${r.statusCode})');
+  }
+
+  /// Create every folder on the way (405 = already there).
+  Future<void> mkdirs(String path) async {
+    var cur = '';
+    for (final p in path.split('/').where((p) => p.isNotEmpty)) {
+      cur = '$cur/$p';
+      final r = await _http.send(http.Request('MKCOL', _dav(cur))..headers.addAll(_auth));
+      await _ok(r, 'create folder', [405]);
+    }
+  }
+
+  Future<void> put(String path, Uint8List data) async {
+    final r = await _http.put(_dav(path), headers: {..._auth, 'Content-Type': 'application/octet-stream'}, body: data);
+    await _ok(r, 'upload');
+  }
+
+  Future<Uint8List> get(String path) async {
+    final r = await _http.get(_dav(path), headers: _auth);
+    await _ok(r, 'download');
+    return r.bodyBytes;
+  }
+
+  /// File names directly in a folder (PROPFIND depth 1).
+  Future<List<String>> list(String path) async {
+    final req = http.Request('PROPFIND', _dav(path))..headers.addAll({..._auth, 'Depth': '1', 'Content-Type': 'application/xml'})
+      ..body = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
+    final r = await http.Response.fromStream(await _http.send(req));
+    if (r.statusCode == 404) return [];
+    await _ok(r, 'list');
+    final names = RegExp(r'<d:href>([^<]+)</d:href>').allMatches(r.body).map((m) => Uri.decodeComponent(m.group(1)!)).toList();
+    return names.skip(1).map((h) => h.endsWith('/') ? '' : h.split('/').last).where((n) => n.isNotEmpty).toList();
+  }
+
+  Future<void> delete(String path) async {
+    final r = await _http.delete(_dav(path), headers: _auth);
+    await _ok(r, 'delete', [404]);
+  }
+
+  /// Revoke this app password (sign out of Nextcloud from the app).
+  Future<void> revoke() async {
+    await _http.delete(Uri.parse('${account.server}/ocs/v2.php/core/apppassword'), headers: {..._auth, 'OCS-APIRequest': 'true'});
+  }
+}

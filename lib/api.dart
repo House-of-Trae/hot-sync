@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'auth.dart';
 import 'config.dart';
+import 'backup.dart';
 import 'models.dart';
 
 /// PrivateNexus /api/mobile. Every call carries the Keycloak access token and this device's id; PN checks both and
@@ -86,6 +87,10 @@ class Api {
   /// Same-version newer images only; version bumps (majors need the release notes) stay on the web.
   Future<void> upgrade(AppUpdate u) async =>
       _check(await _http.post(_u('/api/catalogue/deployments/${u.requestId}/upgrade'), headers: await _headers(), body: '{}'));
+
+  /// Phase 2a: report a backup run to PN (Admin -> Devices shows it; PN alerts if the phone goes quiet).
+  Future<void> backupReport(Map<Category, CategoryResult> results) async => _check(await _http.post(_u('/api/mobile/devices/backup-report'),
+      headers: await _headers(), body: jsonEncode({'categories': results.map((k, v) => MapEntry(k.name, v.toJson()))})));
 
   Future<Map<String, dynamic>> me() async =>
       _check(await _http.get(Uri.parse('${AppConfig.pnBaseUrl}/api/mobile/me'), headers: await _headers()));

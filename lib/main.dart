@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'api.dart';
 import 'auth.dart';
+import 'background.dart';
+import 'backup.dart';
 import 'controls.dart';
 import 'lock.dart';
 import 'models.dart';
 import 'screens/approvals.dart';
+import 'screens/backup_screen.dart';
 import 'screens/home.dart';
 import 'screens/services.dart';
 import 'screens/updates.dart';
@@ -44,7 +47,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   String version = '';
   Stage stage = Stage.starting;
   Summary? summary;
-  String? error, signInError, deviceName, role, name, notice;
+  String? error, signInError, deviceName, role, name, notice, deviceId;
   bool busy = false, lockOn = true, lockAvailable = true;
 
   @override
@@ -72,7 +75,10 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     api = Api(auth, appVersion: version);
     controls = Controls(api, lock, onChanged: _load, onSignedOut: (m) => setState(() { stage = Stage.signedOut; signInError = m; summary = null; }));
     deviceName = await _deviceName();
+    deviceId = await auth.deviceId;
     lockOn = await auth.lockEnabled;
+    // Keep the daily backup registered (idempotent) once backups are set up.
+    if ((await BackupStore.enabled()).isNotEmpty) { scheduleDailyBackup().catchError((_) {}); }
     lockAvailable = await lock.available();
     if (await auth.isSignedIn && await auth.deviceId != null) {
       if (!lockOn) { setState(() => stage = Stage.ready); _load(); return; }
@@ -102,6 +108,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     try {
       await auth.signIn();
       await api.registerDevice(name: deviceName ?? 'Phone', platform: Platform.isAndroid ? 'android' : '');
+      deviceId = await auth.deviceId;
       // 0.1.2: switch the app lock on now, so the user sees it works (Mr. Byrne: "didn't ask me about fingerprint").
       lockAvailable = await lock.available();
       if (!lockAvailable) {
@@ -178,6 +185,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
                   name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
                   lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock))))),
           ('Services', Icons.dns_outlined, ServicesScreen(api: api, controls: controls, canOperate: s?.canOperate ?? false)),
+          ('Backup', Icons.backup_outlined, BackupScreen(lock: lock, deviceName: deviceName ?? 'Phone', deviceId: deviceId ?? '', appVersion: version)),
           if (admin) ('Approvals', Icons.fact_check_outlined, ApprovalsScreen(api: api, controls: controls)),
           if (admin) ('Updates', Icons.system_update_alt, UpdatesScreen(api: api, controls: controls)),
         ];
