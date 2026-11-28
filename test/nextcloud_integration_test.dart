@@ -7,6 +7,7 @@ import 'package:hot_sync/backup.dart';
 import 'package:hot_sync/folders.dart';
 import 'package:hot_sync/hsb.dart';
 import 'package:hot_sync/nextcloud.dart';
+import 'package:hot_sync/restore.dart';
 
 void main() {
   final env = Platform.environment;
@@ -84,6 +85,46 @@ void main() {
     for (final rel in ['a.txt', 'sub/dir/b.pdf', 'fresh.tmp']) {
       File('${out.path}/expected/$rel')..createSync(recursive: true)..writeAsBytesSync(File('${src.path}/$rel').readAsBytesSync());
     }
+    await nc.delete('HoT Sync');
+    tmp.deleteSync(recursive: true);
+  }, skip: server == null ? 'no Nextcloud credentials' : false);
+
+  test('restore: finds the phone, newest snapshots, refuses the wrong code, rebuilds a folder', () async {
+    final nc = Nextcloud(NextcloudAccount(server!, env['HS_NC_USER']!, env['HS_NC_PASS']!));
+    final key = Hsb.newKey();
+    const dev = 'HoT Sync/Old Pixel-1a2b3c4d';
+    final runner = BackupRunner(nc, key, dev);
+    final apps = Uint8List.fromList(utf8.encode(jsonEncode({'format': 'hotsync-apps-1', 'apps': [{'package': 'org.example', 'label': 'Ex'}]})));
+    await runner.backup(Category.apps, data: (apps, 1), now: DateTime.utc(2026, 11, 27, 3));
+    await runner.backup(Category.apps, data: (apps, 1), now: DateTime.utc(2026, 11, 28, 3));
+    final tmp = Directory.systemTemp.createTempSync('hsr');
+    final src = Directory('${tmp.path}/Documents')..createSync();
+    final old = DateTime.now().subtract(const Duration(hours: 1));
+    final big = List.generate(2 * Hsb.chunkSize + 11, (i) => (i * 7) & 0xff);
+    File('${src.path}/tax/2025.pdf')..createSync(recursive: true)..writeAsBytesSync(big)..setLastModifiedSync(old);
+    File('${src.path}/note.txt')..writeAsStringSync('keep me')..setLastModifiedSync(old);
+    final spec = await FolderSpec.of(src.path);
+    expect((await FolderBackup(nc, key, dev, '${tmp.path}/idx').runAll([spec])).ok, true);
+
+    final r = Restorer(nc, key);
+    expect(await r.devices(), contains('Old Pixel-1a2b3c4d'));
+    final set = await r.load('Old Pixel-1a2b3c4d');
+    expect(set.label, 'Old Pixel');
+    expect(set.latest[Category.apps], '2026-11-28_0300Z.json.hsb');
+    expect(set.folders.single['label'], 'Documents');
+    await expectLater(Restorer(nc, Hsb.newKey()).load('Old Pixel-1a2b3c4d'), throwsA(isA<WrongCode>()));
+
+    // New phone: the folder is empty except one different file in the way.
+    final dst = Directory('${tmp.path}/new/Documents')..createSync(recursive: true);
+    File('${dst.path}/note.txt').writeAsStringSync('a different note on the new phone');
+    var out = await r.folder(set, set.folders.single, into: dst.path);
+    expect(out.ok, true, reason: out.text);
+    expect(File('${dst.path}/tax/2025.pdf').readAsBytesSync(), big);
+    expect(File('${dst.path}/tax/2025.pdf').lastModifiedSync().millisecondsSinceEpoch ~/ 1000, old.millisecondsSinceEpoch ~/ 1000);   // file times: whole seconds
+    expect(File('${dst.path}/note.txt').readAsStringSync(), 'a different note on the new phone', reason: 'never overwritten');
+    expect(File('${dst.path}/note (HoT Sync).txt').readAsStringSync(), 'keep me');
+    out = await r.folder(set, set.folders.single, into: dst.path);
+    expect(out.text, contains('0 restored'), reason: 'a second restore adds nothing');
     await nc.delete('HoT Sync');
     tmp.deleteSync(recursive: true);
   }, skip: server == null ? 'no Nextcloud credentials' : false);

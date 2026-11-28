@@ -1,6 +1,15 @@
 package net.privatenexus.hotsync_device
 
+import android.app.Activity
+import android.app.role.RoleManager
 import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Intent
+import android.provider.Settings
+import android.provider.Telephony
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.PluginRegistry
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -26,7 +35,11 @@ import android.os.Looper
  * background backup engine (WorkManager) gets it too. Each method needs its Android permission; without it the
  * call fails with "permission" and the app reports that category as not granted.
  */
-class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware, PluginRegistry.ActivityResultListener {
+  private var activity: Activity? = null
+  private var actBinding: ActivityPluginBinding? = null
+  private var pendingRole: MethodChannel.Result? = null
+  private val roleReq = 0x4853
   private lateinit var channel: MethodChannel
   private lateinit var ctx: Context
   private val pool = Executors.newSingleThreadExecutor()
@@ -40,7 +53,56 @@ class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) { channel.setMethodCallHandler(null) }
 
+  // --- activity (needed for the default-SMS request and for opening other apps) ---
+  override fun onAttachedToActivity(b: ActivityPluginBinding) { activity = b.activity; actBinding = b; b.addActivityResultListener(this) }
+  override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
+  override fun onReattachedToActivityForConfigChanges(b: ActivityPluginBinding) = onAttachedToActivity(b)
+  override fun onDetachedFromActivity() { actBinding?.removeActivityResultListener(this); activity = null; actBinding = null }
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+    if (requestCode != roleReq) return false
+    pendingRole?.success(isDefaultSms()); pendingRole = null
+    return true
+  }
+
+  private fun isDefaultSms() = Telephony.Sms.getDefaultSmsPackage(ctx) == ctx.packageName
+
+  /** Phase 3: things that must run on the main thread / need the activity. Returns true when handled. */
+  private fun onMain(call: MethodCall, result: MethodChannel.Result): Boolean {
+    when (call.method) {
+      "isDefaultSms" -> result.success(isDefaultSms())
+      "requestDefaultSms" -> {
+        val a = activity ?: return result.error("no_activity", "open the app first", null).let { true }
+        if (isDefaultSms()) return result.success(true).let { true }
+        pendingRole = result
+        val i = if (Build.VERSION.SDK_INT >= 29) a.getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_SMS)
+                else Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, ctx.packageName)
+        a.startActivityForResult(i, roleReq)
+      }
+      "openDefaultApps" -> { start(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)); result.success(true) }
+      "openVcf" -> {
+        // Hands the restored contacts to the Contacts app ("Import contacts?"), which saves them to the account you pick.
+        val uri = Uri.parse("content://${ctx.packageName}.restore/${Uri.encode(call.argument<String>("name")!!)}")
+        start(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        result.success(true)
+      }
+      "openStore" -> {
+        val pkg = call.argument<String>("package")!!
+        try { start(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))) }
+        catch (_: Exception) { start(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))) }
+        result.success(true)
+      }
+      else -> return false
+    }
+    return true
+  }
+
+  private fun start(i: Intent) {
+    val a = activity
+    if (a != null) a.startActivity(i) else ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  }
+
   override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+    if (onMain(call, result)) return
     pool.execute {
       try {
         val out: Any = when (call.method) {
@@ -51,6 +113,10 @@ class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
           "calendarIcs" -> calendarIcs()
           "apps" -> apps()
           "filesDir" -> ctx.filesDir.absolutePath
+          "insertSms" -> insertSms(call.argument<List<Map<String, Any?>>>("rows")!!)
+          "insertCalls" -> insertCalls(call.argument<List<Map<String, Any?>>>("rows")!!)
+          "insertEvents" -> insertEvents(call.argument<List<Map<String, Any?>>>("rows")!!)
+          "installed" -> call.argument<List<String>>("packages")!!.filter { installed(it) }
           else -> { main.post { result.notImplemented() }; return@execute }
         }
         main.post { result.success(out) }
@@ -170,4 +236,86 @@ class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "installer" to installer, "firstInstall" to p.firstInstallTime, "lastUpdate" to p.lastUpdateTime)
     }.sortedBy { (it["label"] as String).lowercase() }
   }
+
+  // ---------------- Phase 3: restore (2026-11-28) ----------------
+  private fun cv(m: Map<String, Any?>, keys: List<String>) = ContentValues().apply {
+    for (k in keys) when (val v = m[k]) {
+      null -> {}
+      is Int -> put(k, v.toLong()); is Long -> put(k, v); is Double -> put(k, v); is Boolean -> put(k, if (v) 1 else 0)
+      else -> put(k, v.toString())
+    }
+  }
+  private fun long(v: Any?): Long? = (v as? Number)?.toLong() ?: v?.toString()?.toLongOrNull()
+
+  /** SMS back into the system store. Only works while HoT Sync is the default SMS app. Skips messages already there. */
+  private fun insertSms(rows: List<Map<String, Any?>>): Map<String, Int> {
+    if (!isDefaultSms()) throw SecurityException("HoT Sync must be the default SMS app while messages are restored")
+    val have = HashSet<String>()
+    rows(Uri.parse("content://sms"), arrayOf("address", "date", "type")).forEach { have.add("${it["date"]}|${it["address"]}|${it["type"]}") }
+    val add = rows.filter { long(it["date"]) != null && have.add("${long(it["date"])}|${it["address"]}|${long(it["type"])}") }
+        .map { cv(it, listOf("address", "body", "date", "date_sent", "read", "seen", "type", "status", "subject", "locked", "service_center")).apply { put("seen", 1) } }
+    var n = 0
+    for (chunk in add.chunked(200)) n += cr.bulkInsert(Uri.parse("content://sms"), chunk.toTypedArray())
+    return mapOf("inserted" to n, "skipped" to rows.size - add.size)
+  }
+
+  private fun insertCalls(rows: List<Map<String, Any?>>): Map<String, Int> {
+    val have = HashSet<String>()
+    rows(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE)).forEach { have.add("${it[CallLog.Calls.DATE]}|${it[CallLog.Calls.NUMBER]}") }
+    val add = rows.filter { long(it[CallLog.Calls.DATE]) != null && have.add("${long(it[CallLog.Calls.DATE])}|${it[CallLog.Calls.NUMBER]}") }
+        .map { cv(it, listOf(CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.TYPE,
+                             CallLog.Calls.COUNTRY_ISO, CallLog.Calls.GEOCODED_LOCATION)).apply { put(CallLog.Calls.NEW, 0) } }
+    var n = 0
+    for (chunk in add.chunked(200)) n += cr.bulkInsert(CallLog.Calls.CONTENT_URI, chunk.toTypedArray())
+    return mapOf("inserted" to n, "skipped" to rows.size - add.size)
+  }
+
+  /** Events into a phone-only calendar "Restored (HoT Sync)" (made on first use), skipping UIDs already in it. */
+  private fun insertEvents(rows: List<Map<String, Any?>>): Map<String, Any> {
+    val acct = "HoT Sync"
+    val calUri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+        .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, acct)
+        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL).build()
+    val calId = rows(CalendarContract.Calendars.CONTENT_URI, arrayOf(CalendarContract.Calendars._ID),
+        "${CalendarContract.Calendars.ACCOUNT_NAME} = ? AND ${CalendarContract.Calendars.ACCOUNT_TYPE} = ?",
+        arrayOf(acct, CalendarContract.ACCOUNT_TYPE_LOCAL)).firstOrNull()?.get(CalendarContract.Calendars._ID) as Long?
+      ?: cr.insert(calUri, ContentValues().apply {
+          put(CalendarContract.Calendars.ACCOUNT_NAME, acct); put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+          put(CalendarContract.Calendars.NAME, "hotsync-restored"); put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "Restored (HoT Sync)")
+          put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF3B82F6.toInt()); put(CalendarContract.Calendars.OWNER_ACCOUNT, acct)
+          put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+          put(CalendarContract.Calendars.VISIBLE, 1); put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+          put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, "UTC")
+        })!!.lastPathSegment!!.toLong()
+    val have = HashSet<String>()
+    rows(CalendarContract.Events.CONTENT_URI, arrayOf(CalendarContract.Events.UID_2445), "${CalendarContract.Events.CALENDAR_ID} = ?", arrayOf(calId.toString()))
+        .forEach { (it[CalendarContract.Events.UID_2445] as String?)?.let(have::add) }
+    var n = 0; var skipped = 0
+    for (e in rows) {
+      val uid = e["uid"]?.toString()
+      if (uid != null && !have.add(uid)) { skipped++; continue }
+      val v = ContentValues().apply {
+        put(CalendarContract.Events.CALENDAR_ID, calId)
+        put(CalendarContract.Events.TITLE, e["title"]?.toString() ?: "")
+        e["description"]?.let { put(CalendarContract.Events.DESCRIPTION, it.toString()) }
+        e["location"]?.let { put(CalendarContract.Events.EVENT_LOCATION, it.toString()) }
+        put(CalendarContract.Events.DTSTART, long(e["start"])!!)
+        val rrule = e["rrule"]?.toString()
+        if (rrule != null) { put(CalendarContract.Events.RRULE, rrule); put(CalendarContract.Events.DURATION, e["duration"]?.toString() ?: "P3600S") }
+        else long(e["end"])?.let { put(CalendarContract.Events.DTEND, it) } ?: put(CalendarContract.Events.DURATION, e["duration"]?.toString() ?: "P3600S")
+        put(CalendarContract.Events.ALL_DAY, if (e["allDay"] == true) 1 else 0)
+        put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
+        uid?.let { put(CalendarContract.Events.UID_2445, it) }
+      }
+      try { cr.insert(CalendarContract.Events.CONTENT_URI, v); n++ } catch (_: Exception) { skipped++ }
+    }
+    return mapOf("inserted" to n, "skipped" to skipped, "calendar" to "Restored (HoT Sync)")
+  }
+
+  private fun installed(pkg: String) = try {
+    @Suppress("DEPRECATION")
+    if (Build.VERSION.SDK_INT >= 33) ctx.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0)) else ctx.packageManager.getPackageInfo(pkg, 0)
+    true
+  } catch (_: Exception) { false }
 }

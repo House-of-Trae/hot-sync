@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../backup.dart';
 import '../folders.dart';
 import 'folder_picker.dart';
+import 'restore_screen.dart';
 import '../background.dart';
 import '../hsb.dart';
 import '../lock.dart';
@@ -105,6 +106,22 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
     if (confirm.text.trim().toUpperCase() != lastGroup) { setState(() => msg = 'That doesn\'t match the last group of your code.'); return; }
     await BackupStore.setCodeConfirmed();
     setState(() { codeOk = true; code = null; msg = null; });
+  }
+
+  /// A new phone can take the code of the phone it replaces: then every backup (old and new) opens with one code.
+  Future<void> _useExistingCode() async {
+    final t = TextEditingController();
+    final v = await showDialog<String>(context: context, builder: (c) => AlertDialog(title: const Text('Your recovery code'),
+        content: TextField(controller: t, textCapitalization: TextCapitalization.characters, style: const TextStyle(fontFamily: 'monospace'),
+            decoration: const InputDecoration(hintText: 'ABCD-EFGH-…')),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, t.text), child: const Text('Use it'))]));
+    if (v == null) return;
+    final k = Hsb.keyFromCode(v);
+    if (k == null) { setState(() => msg = 'That isn\'t a valid recovery code (a letter may be mistyped).'); return; }
+    await BackupStore.setKey(k);
+    await BackupStore.setCodeConfirmed();
+    setState(() { codeOk = true; code = null; msg = 'Using your existing recovery code.'; });
   }
 
   Future<bool> _permission(Category c) async {
@@ -238,6 +255,7 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
                     decoration: const InputDecoration(labelText: 'Type the last group to confirm you saved it', border: OutlineInputBorder())),
                 const SizedBox(height: 8),
                 FilledButton(onPressed: _confirmCode, child: const Text('I\'ve saved it')),
+                TextButton(onPressed: _useExistingCode, child: const Text('I already have a code (from another phone)')),
               ])),
         const SizedBox(height: 10),
         _step(3, 'What to back up', enabled.isNotEmpty, Column(children: [
@@ -263,6 +281,9 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
               icon: const Icon(Icons.create_new_folder_outlined), label: const Text('Add folder')),
         ])),
         const SizedBox(height: 14),
+        if (acct != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: OutlinedButton.icon(
+            onPressed: busy ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => RestoreScreen(account: acct!))).then((_) => _load()),
+            icon: const Icon(Icons.restore), label: const Text('Restore from a backup'))),
         FilledButton.icon(onPressed: ready && enabled.isNotEmpty && !busy ? _backupNow : null,
             icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.backup_outlined),
             label: Text(busy ? 'Backing up…' : 'Back up now')),

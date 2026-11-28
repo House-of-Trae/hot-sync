@@ -88,6 +88,24 @@ class Nextcloud {
     return r.bodyBytes;
   }
 
+  /// Streamed download (large restored files never sit in memory).
+  Future<Stream<List<int>>> getStream(String path) async {
+    final r = await _http.send(http.Request('GET', _dav(path))..headers.addAll(_auth));
+    if (r.statusCode < 200 || r.statusCode >= 300) { await r.stream.drain<void>(); await _ok(r, 'download'); }
+    return r.stream;
+  }
+
+  /// Sub-folder names directly in a folder.
+  Future<List<String>> listDirs(String path) async {
+    final req = http.Request('PROPFIND', _dav(path))..headers.addAll({..._auth, 'Depth': '1', 'Content-Type': 'application/xml'})
+      ..body = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
+    final r = await http.Response.fromStream(await _http.send(req));
+    if (r.statusCode == 404) return [];
+    await _ok(r, 'list');
+    final hrefs = RegExp(r'<d:href>([^<]+)</d:href>').allMatches(r.body).map((m) => Uri.decodeComponent(m.group(1)!)).toList();
+    return hrefs.skip(1).where((h) => h.endsWith('/')).map((h) => h.substring(0, h.length - 1).split('/').last).where((n) => n.isNotEmpty).toList();
+  }
+
   /// File names directly in a folder (PROPFIND depth 1).
   Future<List<String>> list(String path) async {
     final req = http.Request('PROPFIND', _dav(path))..headers.addAll({..._auth, 'Depth': '1', 'Content-Type': 'application/xml'})

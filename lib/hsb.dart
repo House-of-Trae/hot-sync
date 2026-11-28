@@ -71,6 +71,56 @@ class Hsb {
     }
   }
 
+  /// Phase 3: decrypt a stream (e.g. a Nextcloud download) straight into [out], 1 MiB at a time. Returns bytes written.
+  /// Like [decrypt], any tampering, reordering or truncation throws (and the partial output is removed).
+  static Future<int> decryptToFile(List<int> key, Stream<List<int>> src, File out) async {
+    final sk = SecretKey(key);
+    final buf = BytesBuilder(copy: false);
+    List<int> pending = const [];
+    var cs = 0, i = 0, written = 0;
+    List<int>? base;
+    final tmp = File('${out.path}.part');
+    final sink = tmp.openWrite();
+    Future<void> frame(List<int> f, bool last) async {
+      if (f.length < 16) throw const FormatException('Truncated HSB1 file');
+      final plain = await _aes.decrypt(SecretBox(f.sublist(0, f.length - 16), nonce: _nonce(base!, i), mac: Mac(f.sublist(f.length - 16))),
+          secretKey: sk, aad: _aad(i, last));
+      sink.add(plain); written += plain.length; i++;
+    }
+    try {
+      await for (final c in src) {
+        buf.add(c);
+        if (base == null) {
+          if (buf.length < 21) continue;
+          final h = buf.takeBytes();
+          if (h[0] != magic[0] || h[1] != magic[1] || h[2] != magic[2] || h[3] != magic[3] || h[4] != 1) throw const FormatException('Not an HSB1 file');
+          cs = (h[5] << 24) | (h[6] << 16) | (h[7] << 8) | h[8];
+          base = h.sublist(9, 21);
+          buf.add(h.sublist(21));
+        }
+        // Keep the last full frame back: only the end of the stream tells us which frame is the last one.
+        if (buf.length > cs + 16) {
+          final all = [...pending, ...buf.takeBytes()];
+          var pos = 0;
+          while (all.length - pos > cs + 16) { await frame(all.sublist(pos, pos + cs + 16), false); pos += cs + 16; }
+          pending = all.sublist(pos);
+        }
+      }
+      if (base == null) throw const FormatException('Not an HSB1 file');
+      final rest = [...pending, ...buf.takeBytes()];   // up to two frames can still be here
+      var pos = 0;
+      while (rest.length - pos > cs + 16) { await frame(rest.sublist(pos, pos + cs + 16), false); pos += cs + 16; }
+      await frame(rest.sublist(pos), true);
+      await sink.close();
+      await tmp.rename(out.path);
+      return written;
+    } catch (_) {
+      await sink.close();
+      if (await tmp.exists()) await tmp.delete();
+      rethrow;
+    }
+  }
+
   static Future<Uint8List> decrypt(List<int> key, List<int> data) async {
     if (data.length < 21 || data[0] != magic[0] || data[1] != magic[1] || data[2] != magic[2] || data[3] != magic[3] || data[4] != 1) {
       throw const FormatException('Not an HSB1 file');
