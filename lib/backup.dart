@@ -48,6 +48,9 @@ class BackupStore {
   }
   static Future<void> setLastResults(Map<Category, CategoryResult> r) =>
       _s.write(key: 'bk_last', value: jsonEncode(r.map((k, v) => MapEntry(k.name, v.toJson()))));
+  // 0.3.1: a Nextcloud sign-in in progress survives the app being frozen or killed while the user is in the browser.
+  static Future<Map?> pendingLogin() async { final v = await _s.read(key: 'bk_nc_pending'); return v == null ? null : jsonDecode(v) as Map; }
+  static Future<void> setPendingLogin(Map? m) => m == null ? _s.delete(key: 'bk_nc_pending') : _s.write(key: 'bk_nc_pending', value: jsonEncode(m));
   static Future<String?> folderName() => _s.read(key: 'bk_folder');
   static Future<void> setFolderName(String n) => _s.write(key: 'bk_folder', value: n);
 }

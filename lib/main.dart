@@ -65,7 +65,9 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     if (s == AppLifecycleState.paused) lock.backgrounded();
     if (s == AppLifecycleState.resumed && stage == Stage.ready && lockOn && lock.needsUnlockOnResume()) {
       setState(() => stage = Stage.locked);
-      _unlock();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _unlock());
+    } else if (s == AppLifecycleState.resumed && stage == Stage.locked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _unlock());   // came back to the lock screen: ask again
     }
   }
 
@@ -83,7 +85,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     if (await auth.isSignedIn && await auth.deviceId != null) {
       if (!lockOn) { setState(() => stage = Stage.ready); _load(); return; }
       setState(() => stage = Stage.locked);
-      await _unlock();
+      // 0.3.1: ask only once the first frame is on screen (the activity must be up for the fingerprint prompt).
+      WidgetsBinding.instance.addPostFrameCallback((_) => _unlock());
     } else {
       setState(() => stage = Stage.signedOut);
     }

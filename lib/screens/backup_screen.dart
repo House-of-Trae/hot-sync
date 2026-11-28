@@ -21,7 +21,7 @@ class BackupScreen extends StatefulWidget {
   State<BackupScreen> createState() => _BackupState();
 }
 
-class _BackupState extends State<BackupScreen> {
+class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
   NextcloudAccount? acct;
   bool codeOk = false, busy = false, waiting = false;
   String? code, msg;
@@ -30,7 +30,13 @@ class _BackupState extends State<BackupScreen> {
   final confirm = TextEditingController();
 
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); _load().then((_) => _resumePending()); }
+
+  @override
+  void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) { if (s == AppLifecycleState.resumed) _resumePending(); }
 
   Future<void> _load() async {
     acct = await BackupStore.nextcloud();
@@ -46,20 +52,46 @@ class _BackupState extends State<BackupScreen> {
     setState(() { busy = true; waiting = true; msg = null; });
     try {
       final l = await Nextcloud.startLogin(nextcloudServer);
-      await launchUrl(Uri.parse(l.loginUrl), mode: LaunchMode.externalApplication);
+      await BackupStore.setPendingLogin({'login': l.loginUrl, 'endpoint': l.pollEndpoint, 'token': l.pollToken,
+                                         'started': DateTime.now().toIso8601String()});
+      // In-app browser tab: HoT Sync stays alive while you sign in (an external browser let Android freeze or kill it).
+      await launchUrl(Uri.parse(l.loginUrl), mode: LaunchMode.inAppBrowserView);
+      await _resumePending();
+    } catch (e) {
+      if (mounted) setState(() { msg = e.toString().replaceFirst('Exception: ', ''); busy = false; waiting = false; });
+    }
+  }
+
+  bool _polling = false;
+  /// Poll a saved sign-in until Nextcloud hands over the app password (or 20 minutes pass). Safe to call any time.
+  Future<void> _resumePending() async {
+    if (_polling) return;
+    final p = await BackupStore.pendingLogin();
+    if (p == null || acct != null) return;
+    final started = DateTime.tryParse('${p['started']}') ?? DateTime.now();
+    _polling = true;
+    if (mounted) setState(() { waiting = true; busy = true; });
+    try {
+      final l = NextcloudLogin('${p['login']}', '${p['endpoint']}', '${p['token']}');
       NextcloudAccount? a;
-      for (var i = 0; i < 300 && a == null && mounted && waiting; i++) {   // up to 10 minutes
-        await Future.delayed(const Duration(seconds: 2));
+      while (a == null && mounted && waiting && DateTime.now().difference(started) < const Duration(minutes: 20)) {
         a = await Nextcloud.poll(l);
+        if (a == null) await Future.delayed(const Duration(seconds: 2));
       }
-      if (a == null) { setState(() => msg = waiting ? 'Nextcloud sign-in timed out. Try again.' : null); return; }
+      if (a == null) {
+        if (mounted && waiting) setState(() => msg = 'Nextcloud sign-in timed out. Try again.');
+        if (DateTime.now().difference(started) >= const Duration(minutes: 20)) await BackupStore.setPendingLogin(null);
+        return;
+      }
+      await BackupStore.setPendingLogin(null);
       await BackupStore.setNextcloud(a);
       final short = widget.deviceId.length >= 8 ? widget.deviceId.substring(0, 8) : widget.deviceId;
       await BackupStore.setFolderName('HoT Sync/${widget.deviceName.replaceAll(RegExp(r'[^A-Za-z0-9 ._-]'), '')}-$short');
-      setState(() => acct = a);
+      if (mounted) setState(() { acct = a; msg = 'Nextcloud connected.'; });
     } catch (e) {
-      setState(() => msg = e.toString().replaceFirst('Exception: ', ''));
+      if (mounted) setState(() => msg = e.toString().replaceFirst('Exception: ', ''));
     } finally {
+      _polling = false;
       if (mounted) setState(() { busy = false; waiting = false; });
     }
   }
@@ -155,7 +187,7 @@ class _BackupState extends State<BackupScreen> {
                     : 'Signs in to your Nextcloud in the browser. HoT Sync gets its own app password, which you can revoke in Nextcloud.',
                     style: const TextStyle(color: Brand.muted)),
                 const SizedBox(height: 10),
-                waiting ? OutlinedButton(onPressed: () => setState(() => waiting = false), child: const Text('Cancel'))
+                waiting ? OutlinedButton(onPressed: () async { await BackupStore.setPendingLogin(null); setState(() => waiting = false); }, child: const Text('Cancel'))
                     : FilledButton(onPressed: busy ? null : _connect, child: const Text('Connect Nextcloud')),
               ])),
         const SizedBox(height: 10),

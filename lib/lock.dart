@@ -15,12 +15,22 @@ class AppLock {
     try { return await _auth.isDeviceSupported(); } catch (_) { return false; }
   }
 
+  bool _busy = false;
+
+  /// 0.3.1: a prompt left over from before an app restart (update, Android killing the app) made every later prompt fail
+  /// with "authentication in progress" until the app was force-closed. Now: one prompt at a time, any stale one is
+  /// cancelled first, and prompts don't persist across backgrounding.
   Future<bool> unlock({String reason = 'Unlock HoT Sync'}) async {
+    if (_busy) return false;
+    _busy = true;
     try {
       if (!await _auth.isDeviceSupported()) return true;   // no screen lock set on the phone: nothing to ask
-      return await _auth.authenticate(localizedReason: reason, persistAcrossBackgrounding: true);
+      try { await _auth.stopAuthentication(); } catch (_) {}
+      return await _auth.authenticate(localizedReason: reason, persistAcrossBackgrounding: false);
     } catch (_) {
       return false;
+    } finally {
+      _busy = false;
     }
   }
 }
