@@ -62,6 +62,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (lock.promptActive) return;   // our own fingerprint prompt pausing/resuming the app: not the user leaving
     if (s == AppLifecycleState.paused) lock.backgrounded();
     if (s == AppLifecycleState.resumed && stage == Stage.ready && lockOn && lock.needsUnlockOnResume()) {
       setState(() => stage = Stage.locked);
@@ -81,6 +82,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     lockOn = await auth.lockEnabled;
     // Keep the daily backup registered (idempotent) once backups are set up.
     if ((await BackupStore.enabled()).isNotEmpty) { scheduleDailyBackup().catchError((_) {}); }
+    flushPendingReport(appVersion: version).catchError((_) {});
     lockAvailable = await lock.available();
     if (await auth.isSignedIn && await auth.deviceId != null) {
       if (!lockOn) { setState(() => stage = Stage.ready); _load(); return; }
@@ -99,8 +101,9 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     return 'Phone';
   }
 
-  Future<void> _unlock() async {
-    if (await lock.unlock()) {
+  Future<void> _unlock({bool manual = false}) async {
+    if (stage != Stage.locked || (manual ? lock.busy : lock.promptActive)) return;   // already unlocked, or a prompt is showing / just closed
+    if (await lock.unlock() && mounted && stage == Stage.locked) {
       setState(() => stage = Stage.ready);
       _load();
     }
@@ -176,7 +179,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
         return Scaffold(body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
           const Icon(Icons.lock_outline, size: 48, color: Brand.muted),
           const SizedBox(height: 16),
-          FilledButton(onPressed: _unlock, child: const Text('Unlock')),
+          FilledButton(onPressed: () => _unlock(manual: true), child: const Text('Unlock')),
         ])));
       case Stage.ready:
         final s = summary;

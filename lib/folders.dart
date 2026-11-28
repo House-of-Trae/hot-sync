@@ -111,7 +111,7 @@ class FolderBackup {
         final dir = '${base(f)}/${n.substring(0, 2)}';
         if (made.add(dir)) await nc.mkdirs(dir);
         final len = Hsb.encryptedLength(st.size);
-        await nc.putStream('$dir/$n.hsb', Hsb.encryptFile(key, e, st.size), len);
+        await nc.putStream('$dir/$n.hsb', () => Hsb.encryptFile(key, e, st.size), len);
         files[rel] = {'n': n, 'size': st.size, 'mtime': mt};
         s.uploaded++; s.bytes += len; dirty++;
       } catch (err) {

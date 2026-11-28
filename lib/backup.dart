@@ -57,6 +57,14 @@ class BackupStore {
     return v == null ? [] : (jsonDecode(v) as List).map((j) => FolderSpec.fromJson(j as Map)).toList();
   }
   static Future<void> setFolders(List<FolderSpec> d) => _s.write(key: 'bk_dirs', value: jsonEncode(d.map((e) => e.toJson()).toList()));
+  /// 0.5.2: a backup report PN didn't receive; resent at the next run or app start.
+  static Future<Map<Category, CategoryResult>?> pendingReport() async {
+    final v = await _s.read(key: 'bk_report_pending');
+    if (v == null) return null;
+    return (jsonDecode(v) as Map).map((k, r) => MapEntry(Category.values.byName('$k'), CategoryResult.fromJson(r as Map)));
+  }
+  static Future<void> setPendingReport(Map<Category, CategoryResult>? r) => r == null ? _s.delete(key: 'bk_report_pending')
+      : _s.write(key: 'bk_report_pending', value: jsonEncode(r.map((k, v) => MapEntry(k.name, v.toJson()))));
   static Future<String?> folderName() => _s.read(key: 'bk_folder');
   static Future<void> setFolderName(String n) => _s.write(key: 'bk_folder', value: n);
 }

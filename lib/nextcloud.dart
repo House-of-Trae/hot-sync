@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
@@ -48,6 +50,23 @@ class Nextcloud {
   Uri _dav(String path) => Uri.parse('${account.server}/remote.php/dav/files/${Uri.encodeComponent(account.user)}/'
       '${path.split('/').where((p) => p.isNotEmpty).map(Uri.encodeComponent).join('/')}');
 
+  /// 0.5.2: retry a request on a passing problem (connection dropped, timeout, Nextcloud 5xx): 3 tries, 2 s then 8 s.
+  /// Every request here is idempotent (same MKCOL/PUT/GET/PROPFIND/DELETE again gives the same result).
+  static Future<T> retry<T>(Future<T> Function() f, {int tries = 3}) async {
+    for (var i = 1;; i++) {
+      try {
+        return await f();
+      } catch (e) {
+        final passing = e is SocketException || e is TimeoutException || e is HttpException || e is http.ClientException ||
+            e is HandshakeException || RegExp(r'HTTP 5(?!07)\d\d').hasMatch('$e');
+        if (!passing || i >= tries) rethrow;
+        await Future.delayed(Duration(seconds: i == 1 ? 2 : 8));
+      }
+    }
+  }
+
+  static const _t = Duration(minutes: 2);
+
   Future<void> _ok(http.BaseResponse r, String what, [List<int> also = const []]) async {
     if (r.statusCode >= 200 && r.statusCode < 300 || also.contains(r.statusCode)) return;
     throw Exception('Nextcloud $what failed (HTTP ${r.statusCode})');
@@ -58,18 +77,26 @@ class Nextcloud {
     var cur = '';
     for (final p in path.split('/').where((p) => p.isNotEmpty)) {
       cur = '$cur/$p';
-      final r = await _http.send(http.Request('MKCOL', _dav(cur))..headers.addAll(_auth));
-      await _ok(r, 'create folder', [405]);
+      await retry(() async {
+        final r = await _http.send(http.Request('MKCOL', _dav(cur))..headers.addAll(_auth)).timeout(_t);
+        await r.stream.drain<void>();
+        await _ok(r, 'create folder', [405]);
+      });
     }
   }
 
   Future<void> put(String path, Uint8List data) async {
-    final r = await _http.put(_dav(path), headers: {..._auth, 'Content-Type': 'application/octet-stream'}, body: data);
-    await _ok(r, 'upload');
+    await retry(() async {
+      final r = await _http.put(_dav(path), headers: {..._auth, 'Content-Type': 'application/octet-stream'}, body: data).timeout(_t * 3);
+      await _ok(r, 'upload');
+    });
   }
 
   /// Streamed upload with a known length (large files never sit in memory; back-pressure via addStream).
-  Future<void> putStream(String path, Stream<List<int>> body, int length) async {
+  /// [body] is called again for each try (a stream can only be read once).
+  Future<void> putStream(String path, Stream<List<int>> Function() body, int length) => retry(() => _putStream(path, body(), length));
+
+  Future<void> _putStream(String path, Stream<List<int>> body, int length) async {
     final req = http.StreamedRequest('PUT', _dav(path))
       ..contentLength = length
       ..headers.addAll({..._auth, 'Content-Type': 'application/octet-stream'});
@@ -83,9 +110,11 @@ class Nextcloud {
   }
 
   Future<Uint8List> get(String path) async {
-    final r = await _http.get(_dav(path), headers: _auth);
-    await _ok(r, 'download');
-    return r.bodyBytes;
+    return retry(() async {
+      final r = await _http.get(_dav(path), headers: _auth).timeout(_t * 3);
+      await _ok(r, 'download');
+      return r.bodyBytes;
+    });
   }
 
   /// Streamed download (large restored files never sit in memory).
@@ -99,9 +128,12 @@ class Nextcloud {
   Future<List<String>> listDirs(String path) async {
     final req = http.Request('PROPFIND', _dav(path))..headers.addAll({..._auth, 'Depth': '1', 'Content-Type': 'application/xml'})
       ..body = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
-    final r = await http.Response.fromStream(await _http.send(req));
+    final r = await retry(() async {
+      final x = await http.Response.fromStream(await _http.send(req.copy()).timeout(_t));
+      if (x.statusCode != 404) await _ok(x, 'list');
+      return x;
+    });
     if (r.statusCode == 404) return [];
-    await _ok(r, 'list');
     final hrefs = RegExp(r'<d:href>([^<]+)</d:href>').allMatches(r.body).map((m) => Uri.decodeComponent(m.group(1)!)).toList();
     return hrefs.skip(1).where((h) => h.endsWith('/')).map((h) => h.substring(0, h.length - 1).split('/').last).where((n) => n.isNotEmpty).toList();
   }
@@ -110,20 +142,30 @@ class Nextcloud {
   Future<List<String>> list(String path) async {
     final req = http.Request('PROPFIND', _dav(path))..headers.addAll({..._auth, 'Depth': '1', 'Content-Type': 'application/xml'})
       ..body = '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
-    final r = await http.Response.fromStream(await _http.send(req));
+    final r = await retry(() async {
+      final x = await http.Response.fromStream(await _http.send(req.copy()).timeout(_t));
+      if (x.statusCode != 404) await _ok(x, 'list');
+      return x;
+    });
     if (r.statusCode == 404) return [];
-    await _ok(r, 'list');
     final names = RegExp(r'<d:href>([^<]+)</d:href>').allMatches(r.body).map((m) => Uri.decodeComponent(m.group(1)!)).toList();
     return names.skip(1).map((h) => h.endsWith('/') ? '' : h.split('/').last).where((n) => n.isNotEmpty).toList();
   }
 
   Future<void> delete(String path) async {
-    final r = await _http.delete(_dav(path), headers: _auth);
-    await _ok(r, 'delete', [404]);
+    await retry(() async {
+      final r = await _http.delete(_dav(path), headers: _auth).timeout(_t);
+      await _ok(r, 'delete', [404]);
+    });
   }
 
   /// Revoke this app password (sign out of Nextcloud from the app).
   Future<void> revoke() async {
     await _http.delete(Uri.parse('${account.server}/ocs/v2.php/core/apppassword'), headers: {..._auth, 'OCS-APIRequest': 'true'});
   }
+}
+
+extension on http.Request {
+  /// A fresh copy (a sent request can't be sent again).
+  http.Request copy() => http.Request(method, url)..headers.addAll(headers)..bodyBytes = bodyBytes;
 }

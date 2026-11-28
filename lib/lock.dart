@@ -16,6 +16,13 @@ class AppLock {
   }
 
   bool _busy = false;
+  DateTime? _promptEnded;
+
+  /// 0.5.2: the fingerprint prompt itself pauses + resumes the app. Those lifecycle events must not count as "the user
+  /// left" or "came back to the lock screen" -- 0.5.1 and older then queued a new prompt right after every accepted
+  /// fingerprint (an endless prompt loop from the second opening on).
+  bool get busy => _busy;
+  bool get promptActive => _busy || (_promptEnded != null && DateTime.now().difference(_promptEnded!) < const Duration(seconds: 2));
 
   /// 0.3.1: a prompt left over from before an app restart (update, Android killing the app) made every later prompt fail
   /// with "authentication in progress" until the app was force-closed. Now: one prompt at a time, any stale one is
@@ -26,11 +33,13 @@ class AppLock {
     try {
       if (!await _auth.isDeviceSupported()) return true;   // no screen lock set on the phone: nothing to ask
       try { await _auth.stopAuthentication(); } catch (_) {}
-      return await _auth.authenticate(localizedReason: reason, persistAcrossBackgrounding: false);
+      // persist: the system prompt pauses the app; without it, that pause cancels the prompt it caused.
+      return await _auth.authenticate(localizedReason: reason, persistAcrossBackgrounding: true);
     } catch (_) {
       return false;
     } finally {
       _busy = false;
+      _promptEnded = DateTime.now();
     }
   }
 }

@@ -56,8 +56,23 @@ Future<Map<Category, CategoryResult>> runBackupNow({String appVersion = '', Dura
   if (appVersion.isEmpty) { try { appVersion = (await PackageInfo.fromPlatform()).version; } catch (_) {} }
   final merged = {...await BackupStore.lastResults(), ...results};
   await BackupStore.setLastResults(merged);
-  try {
-    await Api(AuthService(), appVersion: appVersion).backupReport(results);
-  } catch (_) {/* PN unreachable or signed out: the backup itself still happened; next run reports again */}
+  await _report(results, appVersion);
   return results;
+}
+
+/// Send a backup report to PN; if PN can't be reached it is kept (merged with any older unsent one) and resent later.
+Future<void> _report(Map<Category, CategoryResult> results, String appVersion) async {
+  final merged = {...?await BackupStore.pendingReport(), ...results};
+  try {
+    await Api(AuthService(), appVersion: appVersion).backupReport(merged);
+    await BackupStore.setPendingReport(null);
+  } catch (_) {
+    await BackupStore.setPendingReport(merged);
+  }
+}
+
+/// Called when the app starts: resend a report PN didn't get last time.
+Future<void> flushPendingReport({String appVersion = ''}) async {
+  final p = await BackupStore.pendingReport();
+  if (p != null && p.isNotEmpty) await _report({}, appVersion);
 }
