@@ -25,7 +25,7 @@ class Api {
     Map<String, dynamic> body;
     try { body = jsonDecode(r.body) as Map<String, dynamic>; } catch (_) { body = {'error': 'Unexpected answer from PrivateNexus (HTTP ${r.statusCode})'}; }
     if (r.statusCode == 401 && (body['code'] == 'device_revoked' || body['code'] == 'device_unknown')) {
-      await auth.signOutLocal();
+      await auth.signOutLocal(forgetDevice: true);
       throw SignedOut(body['error']?.toString() ?? 'This device was removed');
     }
     if (r.statusCode == 403) throw ApiError('Your account has no PrivateNexus role yet -- ask an admin');

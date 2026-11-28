@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'config.dart';
@@ -35,27 +37,51 @@ class AuthService {
     await _storage.write(key: _kName, value: (claims['name'] ?? claims['preferred_username'] ?? '').toString());
   }
 
+  // 0.5.1: ONE refresh at a time for the whole app (all AuthService instances in this engine). flutter_appauth refuses
+  // a second token call while one is running ("Concurrent operations detected"); 0.5.0 and older treated that refusal
+  // as "session ended" and wiped the phone's storage -- sign-in AND the backup key + Nextcloud link (2026-11-28).
+  static Future<String>? _refreshing;
+  static String? _sharedToken;
+  static DateTime? _sharedExpiry;
+
   /// A valid access token, refreshing it (with the offline token) when it is about to expire.
   Future<String> accessToken() async {
-    if (_accessToken != null && _accessExpiry != null && _accessExpiry!.isAfter(DateTime.now().add(const Duration(seconds: 30)))) {
-      return _accessToken!;
-    }
+    bool fresh(DateTime? e) => e != null && e.isAfter(DateTime.now().add(const Duration(seconds: 30)));
+    if (_accessToken != null && fresh(_accessExpiry)) return _accessToken!;
+    if (_sharedToken != null && fresh(_sharedExpiry)) { _accessToken = _sharedToken; _accessExpiry = _sharedExpiry; return _accessToken!; }
+    final t = await (_refreshing ??= _refresh().whenComplete(() => _refreshing = null));
+    _accessToken = t; _accessExpiry = _sharedExpiry;
+    return t;
+  }
+
+  Future<String> _refresh() async {
     final refresh = await _storage.read(key: _kRefresh);
     if (refresh == null) throw const SignedOut('Not signed in');
     try {
       final r = await _appAuth.token(TokenRequest(AppConfig.clientId, AppConfig.redirectUrl,
           issuer: AppConfig.issuer, refreshToken: refresh, scopes: AppConfig.scopes));
       await _store(r.accessToken, r.accessTokenExpirationDateTime, r.refreshToken ?? refresh, r.idToken);
-      return _accessToken!;
-    } catch (_) {
-      await signOutLocal();
-      throw const SignedOut('Your session ended -- sign in again');
+      _sharedToken = r.accessToken; _sharedExpiry = r.accessTokenExpirationDateTime;
+      return r.accessToken!;
+    } on FlutterAppAuthPlatformException catch (e) {
+      // Only Keycloak saying the sign-in is no longer valid ends it. Anything else (no network, a busy plugin) is a
+      // passing problem: keep the sign-in and let the screen show an error.
+      final err = e.platformErrorDetails.error;
+      if (err == 'invalid_grant' || err == 'unauthorized_client' || err == 'invalid_client') {
+        await signOutLocal();
+        throw const SignedOut('Your session ended -- sign in again');
+      }
+      throw const AuthUnavailable();
+    } on PlatformException {
+      throw const AuthUnavailable();
     }
   }
 
-  Future<void> signOutLocal() async {
-    _accessToken = null; _accessExpiry = null;
-    await _storage.deleteAll();
+  /// Ends the sign-in on this phone. Only the sign-in is removed: app lock, backup key, Nextcloud link, chosen folders
+  /// and the device id stay ([forgetDevice] also drops the device id, e.g. after PN removed this device).
+  Future<void> signOutLocal({bool forgetDevice = false}) async {
+    _accessToken = null; _accessExpiry = null; _sharedToken = null; _sharedExpiry = null;
+    for (final k in [_kRefresh, _kIdToken, _kName, if (forgetDevice) _kDevice]) { await _storage.delete(key: k); }
   }
 
   Future<void> _store(String? access, DateTime? expiry, String? refresh, String? idToken) async {
@@ -70,6 +96,13 @@ class AuthService {
     if (parts.length != 3) return {};
     return jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1])))) as Map<String, dynamic>;
   }
+}
+
+/// Sign-in couldn't be checked right now (offline, Keycloak unreachable). Not a sign-out.
+class AuthUnavailable implements Exception {
+  const AuthUnavailable();
+  @override
+  String toString() => 'Can\'t reach the sign-in server right now. Check the connection and try again.';
 }
 
 class SignedOut implements Exception {

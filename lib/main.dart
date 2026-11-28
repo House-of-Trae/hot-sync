@@ -159,7 +159,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   Future<void> _signOut() async {
     await api.removeThisDevice();
-    await auth.signOutLocal();
+    await auth.signOutLocal(forgetDevice: true);
     if (!mounted) return;
     Navigator.of(context).popUntil((r) => r.isFirst);
     setState(() { stage = Stage.signedOut; summary = null; signInError = null; });
