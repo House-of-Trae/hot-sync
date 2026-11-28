@@ -10,6 +10,10 @@
          the Calendar switch never turned on). Same single Android prompt; HoT Sync only reads now, phase 3 restore writes. -->
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+    <!-- Phase 2b folders: "All files access" (the folder picker of the Storage Access Framework can't choose the
+         Download root, and WorkManager needs plain file access). Distributed via our own F-Droid repo, not Play. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW"/>

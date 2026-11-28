@@ -68,6 +68,20 @@ class Nextcloud {
     await _ok(r, 'upload');
   }
 
+  /// Streamed upload with a known length (large files never sit in memory; back-pressure via addStream).
+  Future<void> putStream(String path, Stream<List<int>> body, int length) async {
+    final req = http.StreamedRequest('PUT', _dav(path))
+      ..contentLength = length
+      ..headers.addAll({..._auth, 'Content-Type': 'application/octet-stream'});
+    Object? bodyErr;
+    final pump = req.sink.addStream(body).then((_) => req.sink.close(), onError: (Object e) { bodyErr = e; req.sink.addError(e); req.sink.close(); });
+    final r = await _http.send(req);
+    await r.stream.drain<void>();
+    await pump;
+    if (bodyErr != null) throw Exception(bodyErr.toString().replaceFirst('FileSystemException: ', ''));
+    await _ok(r, 'upload');
+  }
+
   Future<Uint8List> get(String path) async {
     final r = await _http.get(_dav(path), headers: _auth);
     await _ok(r, 'download');

@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../backup.dart';
+import '../folders.dart';
+import 'folder_picker.dart';
 import '../background.dart';
 import '../hsb.dart';
 import '../lock.dart';
@@ -26,6 +28,7 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
   bool codeOk = false, busy = false, waiting = false;
   String? code, msg;
   Set<Category> enabled = {};
+  List<FolderSpec> dirs = [];
   Map<Category, CategoryResult> last = {};
   final confirm = TextEditingController();
 
@@ -42,6 +45,7 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
     acct = await BackupStore.nextcloud();
     codeOk = await BackupStore.codeConfirmed();
     enabled = await BackupStore.enabled();
+    dirs = await BackupStore.folders();
     last = await BackupStore.lastResults();
     if (await BackupStore.key() == null) await BackupStore.setKey(Hsb.newKey());
     if (!codeOk) code = Hsb.recoveryCode((await BackupStore.key())!);
@@ -110,6 +114,7 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
       Category.contacts => Permission.contacts,
       Category.calendar => Permission.calendarFullAccess,
       Category.apps => null,
+      Category.folders => Permission.manageExternalStorage,
     };
     if (p == null) return true;
     final s = await p.request();
@@ -124,6 +129,34 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
     await BackupStore.setEnabled(next);
     if (next.isNotEmpty) { await scheduleDailyBackup(); } else { await cancelDailyBackup(); }
     setState(() => enabled = next);
+  }
+
+  Future<void> _addDir() async {
+    if (!await Permission.manageExternalStorage.isGranted && !await _permission(Category.folders)) {
+      setState(() => msg = 'HoT Sync needs "All files access" to read your folders.'); return;
+    }
+    if (!mounted) return;
+    final path = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const FolderPicker()));
+    if (path == null) return;
+    if (dirs.any((d) => d.path == path || path.startsWith('${d.path}/') || d.path.startsWith('$path/'))) {
+      setState(() => msg = 'That folder overlaps one you already back up.'); return;
+    }
+    final next = [...dirs, await FolderSpec.of(path)];
+    await BackupStore.setFolders(next);
+    setState(() { dirs = next; msg = null; });
+  }
+
+  Future<void> _removeDir(FolderSpec d) async {
+    final next = dirs.where((x) => x.id != d.id).toList();
+    await BackupStore.setFolders(next);
+    setState(() { dirs = next; msg = '${d.label} won\'t be backed up any more. Copies already in Nextcloud stay.'; });
+  }
+
+  Widget? _resultLine(Category c) {
+    final r = last[c];
+    if (r == null) return null;
+    final text = r.ok ? '${r.items} files · ${r.note ?? ''} · ${ago(r.at)}' : 'Problem ${ago(r.at)}: ${r.error ?? ''}';
+    return Text(text, style: TextStyle(color: r.ok ? Brand.muted : Brand.amber, fontSize: 12));
   }
 
   Future<void> _backupNow() async {
@@ -208,12 +241,26 @@ class _BackupState extends State<BackupScreen> with WidgetsBindingObserver {
               ])),
         const SizedBox(height: 10),
         _step(3, 'What to back up', enabled.isNotEmpty, Column(children: [
-          for (final c in Category.values) SwitchListTile(contentPadding: EdgeInsets.zero, value: enabled.contains(c),
+          for (final c in Category.values.where((c) => c != Category.folders)) SwitchListTile(contentPadding: EdgeInsets.zero, value: enabled.contains(c),
               onChanged: ready ? (v) => _toggle(c, v) : null, title: Text(c.label),
               subtitle: last[c] == null ? null : Text(last[c]!.ok ? '${last[c]!.items} items · ${(last[c]!.bytes / 1024).ceil()} KB · ${ago(last[c]!.at)}'
                   : 'Failed ${ago(last[c]!.at)}: ${last[c]!.error ?? ''}', style: TextStyle(color: last[c]!.ok ? Brand.muted : Brand.amber, fontSize: 12)),
               activeTrackColor: Brand.blue),
           if (!ready) const Text('Connect Nextcloud and save your code first.', style: TextStyle(color: Brand.muted, fontSize: 12)),
+        ])),
+        const SizedBox(height: 10),
+        _step(4, 'Folders', enabled.contains(Category.folders) && dirs.isNotEmpty, Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Files no other app keeps: Downloads, Documents, WhatsApp or Signal backups. Each file is encrypted, '
+              'and only new or changed files are sent.', style: TextStyle(color: Brand.muted, fontSize: 13)),
+          SwitchListTile(contentPadding: EdgeInsets.zero, value: enabled.contains(Category.folders),
+              onChanged: ready ? (v) => _toggle(Category.folders, v) : null, title: const Text('Back up chosen folders'),
+              subtitle: _resultLine(Category.folders), activeTrackColor: Brand.blue),
+          for (final d in dirs) ListTile(contentPadding: EdgeInsets.zero, dense: true, leading: const Icon(Icons.folder_outlined),
+              title: Text(d.label), subtitle: Text(d.path.replaceFirst(phoneRoot, 'Phone'), style: const TextStyle(color: Brand.muted, fontSize: 12)),
+              trailing: IconButton(icon: const Icon(Icons.close), tooltip: 'Stop backing up', onPressed: () => _removeDir(d))),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(onPressed: ready && enabled.contains(Category.folders) ? _addDir : null,
+              icon: const Icon(Icons.create_new_folder_outlined), label: const Text('Add folder')),
         ])),
         const SizedBox(height: 14),
         FilledButton.icon(onPressed: ready && enabled.isNotEmpty && !busy ? _backupNow : null,

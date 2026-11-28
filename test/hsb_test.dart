@@ -29,6 +29,19 @@ void main() {
     final typo = code.replaceRange(0, 1, code[0] == 'A' ? 'B' : 'A');
     expect(Hsb.keyFromCode(typo), isNull);
   });
+  test('streamed file encryption = same format, exact length, any size', () async {
+    final d = Directory.systemTemp.createTempSync('hsb');
+    for (final n in [0, 1, Hsb.chunkSize - 1, Hsb.chunkSize, Hsb.chunkSize + 1, 3 * Hsb.chunkSize + 77]) {
+      final plain = Uint8List.fromList(List.generate(n, (i) => (i * 31 + 7) & 0xff));
+      final f = File('${d.path}/f$n')..writeAsBytesSync(plain);
+      final enc = (await Hsb.encryptFile(key, f, n).toList()).expand((c) => c).toList();
+      expect(enc.length, Hsb.encryptedLength(n), reason: 'length for $n');
+      expect(await Hsb.decrypt(key, enc), plain, reason: 'round trip for $n');
+    }
+    final f = File('${d.path}/shrinks')..writeAsBytesSync(List.filled(10, 1));
+    await expectLater(Hsb.encryptFile(key, f, 20).toList(), throwsA(isA<FileSystemException>()));
+    d.deleteSync(recursive: true);
+  });
   test('writes vectors for the Python decryptor', () async {
     final d = Directory('build/hsb_vectors')..createSync(recursive: true);
     File('${d.path}/code.txt').writeAsStringSync(Hsb.recoveryCode(key));

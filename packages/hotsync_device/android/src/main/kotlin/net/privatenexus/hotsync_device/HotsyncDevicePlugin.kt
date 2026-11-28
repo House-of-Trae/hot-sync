@@ -50,6 +50,7 @@ class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
           "contactsVcf" -> contactsVcf()
           "calendarIcs" -> calendarIcs()
           "apps" -> apps()
+          "filesDir" -> ctx.filesDir.absolutePath
           else -> { main.post { result.notImplemented() }; return@execute }
         }
         main.post { result.success(out) }

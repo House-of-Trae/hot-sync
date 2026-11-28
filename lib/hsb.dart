@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
@@ -42,6 +43,32 @@ class Hsb {
       out..add(box.cipherText)..add(box.mac.bytes);
     }
     return out.takeBytes();
+  }
+
+  /// Size of the HSB1 file for [n] plaintext bytes (header 21 + 16-byte tag per chunk; an empty file is one chunk).
+  static int encryptedLength(int n) => 21 + (n == 0 ? 1 : (n + chunkSize - 1) ~/ chunkSize) * 16 + n;
+
+  /// Phase 2b: encrypt a file chunk by chunk as a stream (1 MiB in memory at a time), same format as [encrypt].
+  /// Reads exactly [size] bytes; a file that shrinks meanwhile fails rather than producing a short backup.
+  static Stream<List<int>> encryptFile(List<int> key, File f, int size) async* {
+    final sk = SecretKey(key);
+    final r = Random.secure();
+    final base = List<int>.generate(12, (_) => r.nextInt(256));
+    yield [...magic, 1, (chunkSize >> 24) & 0xff, (chunkSize >> 16) & 0xff, (chunkSize >> 8) & 0xff, chunkSize & 0xff, ...base];
+    final n = size == 0 ? 1 : (size + chunkSize - 1) ~/ chunkSize;
+    final raf = await f.open();
+    try {
+      for (var i = 0; i < n; i++) {
+        final want = min(chunkSize, size - i * chunkSize);
+        final part = await raf.read(want);
+        if (part.length != want) throw const FileSystemException('file changed while it was being backed up');
+        final box = await _aes.encrypt(part, secretKey: sk, nonce: _nonce(base, i), aad: _aad(i, i == n - 1));
+        yield box.cipherText;
+        yield box.mac.bytes;
+      }
+    } finally {
+      await raf.close();
+    }
   }
 
   static Future<Uint8List> decrypt(List<int> key, List<int> data) async {

@@ -2,26 +2,27 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hotsync_device/hotsync_device.dart';
+import 'folders.dart';
 import 'hsb.dart';
 import 'nextcloud.dart';
 
 /// What HoT Sync backs up in phase 2a. Each is a dated, encrypted snapshot; the newest [keep] per category stay.
-enum Category { sms, calls, contacts, calendar, apps }
+enum Category { sms, calls, contacts, calendar, apps, folders }
 
 extension CategoryInfo on Category {
-  String get label => const {'sms': 'Messages (SMS/MMS)', 'calls': 'Call log', 'contacts': 'Contacts', 'calendar': 'Calendar', 'apps': 'Installed apps'}[name]!;
-  String get ext => const {'sms': 'json', 'calls': 'json', 'contacts': 'vcf', 'calendar': 'ics', 'apps': 'json'}[name]!;
+  String get label => const {'sms': 'Messages (SMS/MMS)', 'calls': 'Call log', 'contacts': 'Contacts', 'calendar': 'Calendar', 'apps': 'Installed apps', 'folders': 'Folders'}[name]!;
+  String get ext => const {'sms': 'json', 'calls': 'json', 'contacts': 'vcf', 'calendar': 'ics', 'apps': 'json', 'folders': 'hsb'}[name]!;
 }
 
 class CategoryResult {
   final bool ok;
   final int items, bytes;
-  final String? error;
+  final String? error, note;   // note: shown on the phone only (e.g. "12 sent · 3 left for the next run")
   final DateTime at;
-  CategoryResult(this.ok, {this.items = 0, this.bytes = 0, this.error, DateTime? at}) : at = at ?? DateTime.now();
-  Map<String, dynamic> toJson() => {'ok': ok, 'items': items, 'bytes': bytes, if (error != null) 'error': error, 'at': at.toUtc().toIso8601String()};
+  CategoryResult(this.ok, {this.items = 0, this.bytes = 0, this.error, this.note, DateTime? at}) : at = at ?? DateTime.now();
+  Map<String, dynamic> toJson() => {'ok': ok, 'items': items, 'bytes': bytes, if (error != null) 'error': error, if (note != null) 'note': note, 'at': at.toUtc().toIso8601String()};
   static CategoryResult fromJson(Map j) => CategoryResult(j['ok'] == true, items: (j['items'] as num?)?.toInt() ?? 0,
-      bytes: (j['bytes'] as num?)?.toInt() ?? 0, error: j['error']?.toString(), at: DateTime.tryParse('${j['at']}')?.toLocal());
+      bytes: (j['bytes'] as num?)?.toInt() ?? 0, error: j['error']?.toString(), note: j['note']?.toString(), at: DateTime.tryParse('${j['at']}')?.toLocal());
 }
 
 /// Settings + secrets for backups, in Keystore-backed secure storage (shared with the background job).
@@ -51,6 +52,11 @@ class BackupStore {
   // 0.3.1: a Nextcloud sign-in in progress survives the app being frozen or killed while the user is in the browser.
   static Future<Map?> pendingLogin() async { final v = await _s.read(key: 'bk_nc_pending'); return v == null ? null : jsonDecode(v) as Map; }
   static Future<void> setPendingLogin(Map? m) => m == null ? _s.delete(key: 'bk_nc_pending') : _s.write(key: 'bk_nc_pending', value: jsonEncode(m));
+  static Future<List<FolderSpec>> folders() async {
+    final v = await _s.read(key: 'bk_dirs');
+    return v == null ? [] : (jsonDecode(v) as List).map((j) => FolderSpec.fromJson(j as Map)).toList();
+  }
+  static Future<void> setFolders(List<FolderSpec> d) => _s.write(key: 'bk_dirs', value: jsonEncode(d.map((e) => e.toJson()).toList()));
   static Future<String?> folderName() => _s.read(key: 'bk_folder');
   static Future<void> setFolderName(String n) => _s.write(key: 'bk_folder', value: n);
 }
@@ -88,6 +94,8 @@ class BackupRunner {
       case Category.apps:
         final apps = await HotsyncDevice.apps();
         return (Uint8List.fromList(utf8.encode(jsonEncode({'format': 'hotsync-apps-1', 'apps': apps}))), apps.length);
+      case Category.folders:
+        throw StateError('folders are not a snapshot (FolderBackup)');
     }
   }
 
@@ -110,7 +118,7 @@ class BackupRunner {
 
   Future<Map<Category, CategoryResult>> run(Set<Category> cats) async {
     final out = <Category, CategoryResult>{};
-    for (final c in Category.values.where(cats.contains)) { out[c] = await backup(c); }
+    for (final c in Category.values.where((c) => c != Category.folders && cats.contains(c))) { out[c] = await backup(c); }
     return out;
   }
 }
