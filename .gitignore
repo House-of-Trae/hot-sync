@@ -49,3 +49,4 @@ android/key.properties
 # local build caches
 /build/
 .dart_tool/
+android/.kotlin/
