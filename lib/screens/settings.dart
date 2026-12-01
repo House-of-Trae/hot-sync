@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hotsync_device/hotsync_device.dart';
 import '../panic.dart';
+import 'help.dart';
 import '../theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -65,6 +66,8 @@ class _SettingsState extends State<SettingsScreen> {
             child: const Text('Disconnect')),
       ]),
       if (testResult != null) Text(testResult!, style: const TextStyle(fontSize: 12)),
+      TextButton.icon(icon: const Icon(Icons.menu_book_outlined, size: 18), label: const Text('How to set it up'),
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpScreen(open: 'panic')))),
     ])));
   }
 
@@ -89,6 +92,10 @@ class _SettingsState extends State<SettingsScreen> {
           activeTrackColor: Brand.blue,
           onChanged: !w.lockAvailable ? null : (v) async { if (await w.onLockChanged(v)) setState(() => lockOn = v); },
         )),
+        const SizedBox(height: 12),
+        Card(child: ListTile(leading: const Icon(Icons.menu_book_outlined, color: Brand.blue), title: const Text('How-to guides'),
+            subtitle: const Text('Backups, restore, alerts, panic button, lost phone'), trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpScreen())))),
         const SizedBox(height: 12),
         _panicCard(),
         const SizedBox(height: 20),
