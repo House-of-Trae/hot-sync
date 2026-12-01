@@ -1,6 +1,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
   package="net.privatenexus.hotsync_device">
   <application>
+    <!-- 0.6.0: PanicKit responder (Ripple etc.). Acts only on the panic app the user confirmed; see PanicResponderActivity. -->
+    <activity android:name="net.privatenexus.hotsync_device.PanicResponderActivity" android:exported="true"
+        android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true" android:noHistory="true">
+      <intent-filter>
+        <action android:name="info.guardianproject.panic.action.TRIGGER"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="info.guardianproject.panic.action.CONNECT"/>
+        <action android:name="info.guardianproject.panic.action.DISCONNECT"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+      </intent-filter>
+    </activity>
     <!-- Phase 3: components Android requires of a default SMS app (HoT Sync holds that role only during a restore). -->
     <receiver android:name="net.privatenexus.hotsync_device.SmsDeliverReceiver" android:exported="true"
         android:permission="android.permission.BROADCAST_SMS">

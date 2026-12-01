@@ -64,11 +64,34 @@ class HotsyncDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Acti
     return true
   }
 
+  private fun appLabel(pkg: String): String = try {
+    ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString()
+  } catch (e: PackageManager.NameNotFoundException) { pkg }
+
   private fun isDefaultSms() = Telephony.Sms.getDefaultSmsPackage(ctx) == ctx.packageName
 
   /** Phase 3: things that must run on the main thread / need the activity. Returns true when handled. */
   private fun onMain(call: MethodCall, result: MethodChannel.Result): Boolean {
     when (call.method) {
+      // --- 0.6.0: panic button (PanicResponderActivity writes, the app reads and confirms) ---
+      "panicState" -> {
+        val p = ctx.getSharedPreferences(PanicResponderActivity.PREFS, Context.MODE_PRIVATE)
+        val trig = p.getString("trigger_package", null)
+        result.success(mapOf(
+          "pendingTriggerAt" to p.getLong("pending_trigger_at", 0L), "pendingConnect" to p.getString("pending_connect", null),
+          "trigger" to trig, "triggerLabel" to trig?.let { appLabel(it) },
+          "ignoredFrom" to p.getString("ignored_from", null), "ignoredAt" to p.getLong("ignored_at", 0L)))
+      }
+      "panicConsumeTrigger" -> { ctx.getSharedPreferences(PanicResponderActivity.PREFS, Context.MODE_PRIVATE).edit().remove("pending_trigger_at").apply(); result.success(true) }
+      "panicConnect" -> {   // the user said yes to "Allow <app> to trigger panic?"
+        val p = ctx.getSharedPreferences(PanicResponderActivity.PREFS, Context.MODE_PRIVATE)
+        val pkg = call.argument<String>("package")
+        if (pkg != null && pkg == p.getString("pending_connect", null)) p.edit().putString("trigger_package", pkg).remove("pending_connect").apply()
+        result.success(pkg != null && p.getString("trigger_package", null) == pkg)
+      }
+      "panicDeclineConnect" -> { ctx.getSharedPreferences(PanicResponderActivity.PREFS, Context.MODE_PRIVATE).edit().remove("pending_connect").apply(); result.success(true) }
+      "panicDisconnect" -> { ctx.getSharedPreferences(PanicResponderActivity.PREFS, Context.MODE_PRIVATE).edit().remove("trigger_package").apply(); result.success(true) }
+      "appLabel" -> result.success(call.argument<String>("package")?.let { appLabel(it) })
       "isDefaultSms" -> result.success(isDefaultSms())
       "requestDefaultSms" -> {
         val a = activity ?: return result.error("no_activity", "open the app first", null).let { true }

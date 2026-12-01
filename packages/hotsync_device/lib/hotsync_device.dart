@@ -25,6 +25,13 @@ class HotsyncDevice {
   /// Opens `files/restore/<name>` (.vcf) in the Contacts app for import.
   static Future<void> openVcf(String name) => _ch.invokeMethod('openVcf', {'name': name});
   static Future<void> openStore(String package) => _ch.invokeMethod('openStore', {'package': package});
+  // --- 0.6.0: panic button (PanicKit) ---
+  static Future<Map> panicState() async => (await _ch.invokeMethod<Map>('panicState')) ?? {};
+  static Future<void> panicConsumeTrigger() => _ch.invokeMethod('panicConsumeTrigger');
+  static Future<bool> panicConnect(String package) async => (await _ch.invokeMethod<bool>('panicConnect', {'package': package})) ?? false;
+  static Future<void> panicDeclineConnect() => _ch.invokeMethod('panicDeclineConnect');
+  static Future<void> panicDisconnect() => _ch.invokeMethod('panicDisconnect');
+  static Future<String?> appLabel(String package) => _ch.invokeMethod<String>('appLabel', {'package': package});
   static Future<Set<String>> installed(List<String> packages) async =>
       ((await _ch.invokeMethod<List>('installed', {'packages': packages})) ?? []).cast<String>().toSet();
 }

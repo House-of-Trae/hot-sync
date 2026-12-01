@@ -9,6 +9,8 @@ import 'backup.dart';
 import 'controls.dart';
 import 'lock.dart';
 import 'models.dart';
+import 'panic.dart';
+import 'package:hotsync_device/hotsync_device.dart';
 import 'screens/approvals.dart';
 import 'screens/backup_screen.dart';
 import 'screens/home.dart';
@@ -30,7 +32,7 @@ class HotSyncApp extends StatelessWidget {
       MaterialApp(title: 'HoT Sync', theme: Brand.dark(), darkTheme: Brand.dark(), debugShowCheckedModeBanner: false, home: const Root());
 }
 
-enum Stage { starting, signedOut, locked, ready }
+enum Stage { starting, signedOut, locked, ready, panic }
 
 class Root extends StatefulWidget {
   const Root({super.key});
@@ -49,6 +51,9 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   Summary? summary;
   String? error, signInError, deviceName, role, name, notice, deviceId;
   bool busy = false, lockOn = true, lockAvailable = true;
+  late PanicService panic;
+  PanicOutcome? panicOutcome;
+  bool _panicRunning = false, _panicReady = false;
 
   @override
   void initState() {
@@ -62,6 +67,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed && _panicReady) _checkPanic();   // 0.6.0: before anything else, the app lock included
     if (lock.promptActive) return;   // our own fingerprint prompt pausing/resuming the app: not the user leaving
     if (s == AppLifecycleState.paused) lock.backgrounded();
     if (s == AppLifecycleState.resumed && stage == Stage.ready && lockOn && lock.needsUnlockOnResume()) {
@@ -76,6 +82,15 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     final info = await PackageInfo.fromPlatform();
     version = info.version;
     api = Api(auth, appVersion: version);
+    panic = PanicService(PanicDeps(
+      call: ({required bool test}) => api.panic(test: test),
+      wipeSignIn: () => auth.signOutLocal(forgetDevice: true),
+      wipeNextcloud: () async { await BackupStore.setNextcloud(null); await BackupStore.setPendingLogin(null); },
+      wipeBackupKey: BackupStore.deleteKey,
+      backupCodeConfirmed: BackupStore.codeConfirmed,
+    ));
+    _panicReady = true;
+    if (await _checkPanic()) return;
     controls = Controls(api, lock, onChanged: _load, onSignedOut: (m) => setState(() { stage = Stage.signedOut; signInError = m; summary = null; }));
     deviceName = await _deviceName();
     deviceId = await auth.deviceId;
@@ -92,6 +107,37 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     } else {
       setState(() => stage = Stage.signedOut);
     }
+  }
+
+  /// 0.6.0: a trigger from the connected panic app (left by PanicResponderActivity) runs straight away, without the app
+  /// lock; a CONNECT from a panic app asks the user. Returns true when a panic was handled.
+  Future<bool> _checkPanic() async {
+    Map st;
+    try { st = await HotsyncDevice.panicState(); } catch (_) { return false; }
+    if ((st['pendingTriggerAt'] as int? ?? 0) > 0 && !_panicRunning) {
+      _panicRunning = true;
+      await HotsyncDevice.panicConsumeTrigger();
+      setState(() { stage = Stage.panic; panicOutcome = null; });
+      final o = await panic.run();
+      if (!mounted) return true;
+      setState(() { panicOutcome = o; summary = null; });
+      _panicRunning = false;
+      return true;
+    }
+    final pkg = st['pendingConnect'] as String?;
+    if (pkg != null && mounted) {
+      final label = await HotsyncDevice.appLabel(pkg) ?? pkg;
+      if (!mounted) return false;
+      final ok = await showDialog<bool>(context: context, barrierDismissible: false, builder: (c) => AlertDialog(
+        title: Text('Let $label trigger a panic?'),
+        content: const Text('Only this app will be able to set off HoT Sync\'s panic response. It starts in rehearsal: '
+            'a TEST alert only, until you arm it in Settings → Panic button.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+                  TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow'))],
+      ));
+      if (ok == true) { await HotsyncDevice.panicConnect(pkg); } else { await HotsyncDevice.panicDeclineConnect(); }
+    }
+    return false;
   }
 
   Future<String> _deviceName() async {
@@ -173,6 +219,21 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     switch (stage) {
       case Stage.starting:
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      case Stage.panic:
+        final o = panicOutcome;
+        return Scaffold(body: SafeArea(child: Padding(padding: const EdgeInsets.all(24), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const SizedBox(height: 24),
+            Icon(Icons.warning_amber_rounded, size: 48, color: o?.test == true ? Brand.muted : Brand.red),
+            const SizedBox(height: 12),
+            Text(o == null ? 'Panic: working…' : o.test ? 'Panic rehearsal done' : 'Panic handled',
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 16),
+            if (o == null) const LinearProgressIndicator() else ...o.lines().map((l) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(l))),
+            const Spacer(),
+            if (o != null) FilledButton(onPressed: () => o.test ? _start() : setState(() { stage = Stage.signedOut; signInError = null; }),
+                child: Text(o.test ? 'Back to HoT Sync' : 'Done')),
+          ]))));
       case Stage.signedOut:
         return SignInScreen(onSignIn: _signIn, error: signInError, busy: busy);
       case Stage.locked:
@@ -189,7 +250,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
               onDismissNotice: () => setState(() => notice = null), onRefresh: _load,
               onSettings: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(
                   name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
-                  lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock))))),
+                  lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock, panic: panic))))),
           ('Services', Icons.dns_outlined, ServicesScreen(api: api, controls: controls, canOperate: s?.canOperate ?? false)),
           ('Backup', Icons.backup_outlined, BackupScreen(lock: lock, deviceName: deviceName ?? 'Phone', deviceId: deviceId ?? '', appVersion: version)),
           if (admin) ('Approvals', Icons.fact_check_outlined, ApprovalsScreen(api: api, controls: controls)),

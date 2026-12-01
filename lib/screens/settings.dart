@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:hotsync_device/hotsync_device.dart';
+import '../panic.dart';
 import '../theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -6,14 +8,65 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function() onSignOut;
   final bool lockOn, lockAvailable;
   final Future<bool> Function(bool on) onLockChanged;
+  final PanicService? panic;
   const SettingsScreen({super.key, this.name, this.role, this.deviceName, this.appVersion, required this.onSignOut,
-      required this.lockOn, required this.lockAvailable, required this.onLockChanged});
+      required this.lockOn, required this.lockAvailable, required this.onLockChanged, this.panic});
   @override
   State<SettingsScreen> createState() => _SettingsState();
 }
 
 class _SettingsState extends State<SettingsScreen> {
   late bool lockOn = widget.lockOn;
+  Map panicSt = {};
+  PanicMode mode = PanicMode.rehearsal;
+  String? testResult;
+  bool testing = false;
+
+  @override
+  void initState() { super.initState(); _loadPanic(); }
+
+  Future<void> _loadPanic() async {
+    try { final st = await HotsyncDevice.panicState(); final m = await widget.panic?.mode() ?? PanicMode.rehearsal; if (mounted) setState(() { panicSt = st; mode = m; }); } catch (_) {}
+  }
+
+  Widget _panicCard() {
+    final p = widget.panic;
+    final trigger = panicSt['triggerLabel'] as String? ?? panicSt['trigger'] as String?;
+    final ignored = panicSt['ignoredFrom'] as String?;
+    return Card(child: Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Row(children: [Icon(Icons.warning_amber_rounded, color: Brand.red), SizedBox(width: 12), Text('Panic button', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600))]),
+      const SizedBox(height: 8),
+      Text(trigger == null
+          ? 'Not connected. Install Ripple from F-Droid, open it and choose HoT Sync as a panic responder; HoT Sync then asks you to allow it.'
+          : 'Connected: $trigger. When you press its panic button: an alert by SMS, PrivateNexus Lockdown (Hard), this phone removed, '
+            'and HoT Sync wiped (sign-in, Nextcloud link, and the backup key if you confirmed its recovery code).',
+          style: const TextStyle(color: Brand.muted, fontSize: 13)),
+      if (ignored != null) Padding(padding: const EdgeInsets.only(top: 8),
+          child: Text('Ignored a panic signal from $ignored (not the connected app).', style: const TextStyle(color: Brand.red, fontSize: 12))),
+      if (trigger != null && p != null) SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(mode == PanicMode.live ? 'Armed: a press runs the full panic' : 'Rehearsal: a press only sends a TEST alert'),
+        value: mode == PanicMode.live, activeTrackColor: Brand.red,
+        onChanged: (v) async {
+          // Arming needs the fingerprint: it's the step that makes a press disruptive.
+          if (v && !await widget.onLockChanged(lockOn)) return;
+          await p.setMode(v ? PanicMode.live : PanicMode.rehearsal);
+          setState(() => mode = v ? PanicMode.live : PanicMode.rehearsal);
+        },
+      ),
+      if (p != null) Row(children: [
+        OutlinedButton(onPressed: testing ? null : () async {
+          setState(() { testing = true; testResult = null; });
+          final o = await p.run(test: true);
+          if (mounted) setState(() { testing = false; testResult = o.lines().join(' '); });
+        }, child: Text(testing ? 'Testing…' : 'Test panic')),
+        const SizedBox(width: 12),
+        if (trigger != null) TextButton(onPressed: () async { await HotsyncDevice.panicDisconnect(); await p.setMode(PanicMode.rehearsal); _loadPanic(); },
+            child: const Text('Disconnect')),
+      ]),
+      if (testResult != null) Text(testResult!, style: const TextStyle(fontSize: 12)),
+    ])));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +89,8 @@ class _SettingsState extends State<SettingsScreen> {
           activeTrackColor: Brand.blue,
           onChanged: !w.lockAvailable ? null : (v) async { if (await w.onLockChanged(v)) setState(() => lockOn = v); },
         )),
+        const SizedBox(height: 12),
+        _panicCard(),
         const SizedBox(height: 20),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: Brand.slate, foregroundColor: Brand.red, side: const BorderSide(color: Brand.line)),

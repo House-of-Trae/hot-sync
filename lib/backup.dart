@@ -30,6 +30,7 @@ class BackupStore {
   static const _s = FlutterSecureStorage(aOptions: AndroidOptions());
   static Future<Uint8List?> key() async { final v = await _s.read(key: 'bk_key'); return v == null ? null : base64Decode(v); }
   static Future<void> setKey(Uint8List k) => _s.write(key: 'bk_key', value: base64Encode(k));
+  static Future<void> deleteKey() => _s.delete(key: 'bk_key');   // 0.6.0 panic (only after the recovery code was confirmed)
   static Future<bool> codeConfirmed() async => (await _s.read(key: 'bk_code_ok')) == 'true';
   static Future<void> setCodeConfirmed() => _s.write(key: 'bk_code_ok', value: 'true');
   static Future<NextcloudAccount?> nextcloud() async {

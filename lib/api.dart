@@ -47,6 +47,15 @@ class Api {
 
   Uri _u(String p) => Uri.parse('${AppConfig.pnBaseUrl}$p');
 
+  /// 0.6.0: the panic button. Not via [_check]: in a panic a 401 must not trigger the normal sign-out flow first,
+  /// and the caller wants PN's per-step answer even when one step failed.
+  Future<Map<String, dynamic>> panic({required bool test}) async {
+    final r = await _http.post(_u('/api/mobile/panic'), headers: await _headers(), body: jsonEncode({'test': test}));
+    final b = jsonDecode(r.body) as Map<String, dynamic>;
+    if (r.statusCode >= 400 && b['alert'] == null) throw ApiError(b['error']?.toString() ?? 'HTTP ${r.statusCode}');
+    return b;
+  }
+
   // ---- phase 1: controls. Each call is PN's own route; PN's role checks, action policy and audit decide. ----
   Future<List<ServiceItem>> services() async =>
       (((await _check(await _http.get(_u('/api/mobile/services'), headers: await _headers())))['services'] as List?) ?? [])
