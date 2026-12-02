@@ -1,0 +1,5 @@
+version=0.7.1
+commit=f534b9f5bd6c851141df21dbf34d7669c6ac0414
+ref=refs/tags/v0.7.1
+built=2026-12-02T03:12:32.0625565Z
+run=https://github.com/House-of-Trae/hot-sync/actions/runs/46800368018
