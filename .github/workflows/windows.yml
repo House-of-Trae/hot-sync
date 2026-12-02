@@ -52,7 +52,7 @@ jobs:
           cp -r out "$RUNNER_TEMP/out"
           git config user.name "hot-sync-ci"; git config user.email "ci@invalid"
           git checkout --orphan windows-build
-          git rm -rq --cached . ; git clean -fdxq
+          git rm -rfq --cached . ; git clean -fdxq   # -f: an orphan branch still has the checkout staged
           cp "$RUNNER_TEMP"/out/* .
           git add -A && git commit -qm "Windows build of $GITHUB_SHA"
           git push -f origin windows-build
