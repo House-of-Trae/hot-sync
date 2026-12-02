@@ -17,6 +17,9 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 45
+    outputs:
+      name: ${{ steps.pkg.outputs.name }}
+      version: ${{ steps.pkg.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2   # v2.23.0
@@ -29,6 +32,11 @@ jobs:
           flutter config --no-analytics --enable-windows-desktop
           flutter pub get
           flutter build windows --release
+      - name: Bundle the Visual C++ runtime (app-local; Flutter doesn't, and a PC without the redistributable can't start the app)
+        shell: pwsh
+        run: |
+          foreach ($d in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            Copy-Item "$env:WINDIR\System32\$d" build/windows/x64/runner/Release/ -ErrorAction Stop }
       - name: Package
         id: pkg
         shell: pwsh
@@ -41,14 +49,39 @@ jobs:
           "$h  $name.zip" | Out-File -Encoding ascii out/SHA256SUMS
           "version=$v`ncommit=$env:GITHUB_SHA`nref=$env:GITHUB_REF`nbuilt=$((Get-Date).ToUniversalTime().ToString('o'))`nrun=$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" | Out-File -Encoding ascii out/BUILD.txt
           "name=$name" >> $env:GITHUB_OUTPUT
+          "version=$v" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
           name: ${{ steps.pkg.outputs.name }}
           path: out/
           retention-days: 14
-      - name: Publish to the windows-build branch
-        shell: bash
+
+  # The MSI is made on Linux with wixl (tools/windows/make_msi.py, the same tool as the PrivateNexus agent's MSI).
+  msi:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: debian:13   # wixl 0.106, the version the MSI was tested with (Ubuntu 24.04 has 0.101)
+    timeout-minutes: 15
+    steps:
+      - name: Tools
+        run: apt-get update -qq && apt-get install -y -qq git python3 wixl msitools ca-certificates >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.name }}
+          path: out
+      - name: Make the MSI
         run: |
+          python3 tools/windows/make_msi.py "out/${{ needs.build.outputs.name }}.zip" "${{ needs.build.outputs.version }}" "out/HoTSync-${{ needs.build.outputs.version }}.msi"
+          cd out && sha256sum *.zip *.msi > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: HoTSync-windows-msi-${{ needs.build.outputs.version }}
+          path: out/
+          retention-days: 14
+      - name: Publish to the windows-build branch
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           cp -r out "$RUNNER_TEMP/out"
           git config user.name "hot-sync-ci"; git config user.email "ci@invalid"
           git checkout --orphan windows-build
