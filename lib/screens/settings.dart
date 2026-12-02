@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hotsync_device/hotsync_device.dart';
 import '../panic.dart';
+import '../platform.dart';
 import 'help.dart';
 import '../theme.dart';
 
@@ -24,7 +25,7 @@ class _SettingsState extends State<SettingsScreen> {
   bool testing = false;
 
   @override
-  void initState() { super.initState(); _loadPanic(); }
+  void initState() { super.initState(); if (Device.android) _loadPanic(); }
 
   Future<void> _loadPanic() async {
     try { final st = await HotsyncDevice.panicState(); final m = await widget.panic?.mode() ?? PanicMode.rehearsal; if (mounted) setState(() { panicSt = st; mode = m; }); } catch (_) {}
@@ -80,31 +81,31 @@ class _SettingsState extends State<SettingsScreen> {
         Card(child: Column(children: [
           ListTile(leading: const Icon(Icons.person_outline), title: Text(w.name ?? '—'), subtitle: Text('Role: ${w.role ?? '—'}')),
           const Divider(height: 1),
-          ListTile(leading: const Icon(Icons.phone_android), title: Text(w.deviceName ?? 'This device'),
+          ListTile(leading: Icon(Device.desktop ? Icons.computer : Icons.phone_android), title: Text(w.deviceName ?? 'This device'),
               subtitle: const Text('Listed in PrivateNexus under Admin → Devices')),
         ])),
         const SizedBox(height: 12),
         Card(child: SwitchListTile(
           secondary: const Icon(Icons.fingerprint),
-          title: const Text('Fingerprint / screen lock'),
-          subtitle: Text(w.lockAvailable ? 'Asked when you open HoT Sync and after 2 minutes away' : 'Set a screen lock in Android settings first'),
+          title: Text(Device.lockSetting),
+          subtitle: Text(w.lockAvailable ? 'Asked when you open HoT Sync and after 2 minutes away' : Device.lockMissing),
           value: lockOn && w.lockAvailable,
           activeTrackColor: Brand.blue,
           onChanged: !w.lockAvailable ? null : (v) async { if (await w.onLockChanged(v)) setState(() => lockOn = v); },
         )),
-        const SizedBox(height: 12),
-        Card(child: ListTile(leading: const Icon(Icons.menu_book_outlined, color: Brand.blue), title: const Text('How-to guides'),
+        if (Device.android) const SizedBox(height: 12),
+        if (Device.android) Card(child: ListTile(leading: const Icon(Icons.menu_book_outlined, color: Brand.blue), title: const Text('How-to guides'),
             subtitle: const Text('Backups, restore, alerts, panic button, lost phone'), trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HelpScreen())))),
-        const SizedBox(height: 12),
-        _panicCard(),
+        if (Device.android) const SizedBox(height: 12),
+        if (Device.android) _panicCard(),
         const SizedBox(height: 20),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: Brand.slate, foregroundColor: Brand.red, side: const BorderSide(color: Brand.line)),
           onPressed: () async {
             final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
               title: const Text('Sign out and remove this device?'),
-              content: const Text('PrivateNexus stops accepting this phone. Sign in again to add it back.'),
+              content: Text('PrivateNexus stops accepting this ${Device.noun}. Sign in again to add it back.'),
               actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
                         TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sign out'))],
             ));

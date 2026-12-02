@@ -1,0 +1,58 @@
+# HoT Sync for Windows. GitHub's Windows runner is the build machine (Flutter can't build Windows apps on Linux);
+# everything else (tests, Android, releases) stays on the Gateway. Third-party actions are pinned by commit.
+# The result goes to the orphan branch "windows-build" (force-pushed: always exactly one build, no history), so the
+# Gateway fetches it over the same SSH key it pushes with -- no API token needed: git fetch github windows-build
+name: windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: windows-build
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2   # v2.23.0
+        with:
+          flutter-version: 3.41.9
+          channel: stable
+          cache: true
+      - name: Build
+        run: |
+          flutter config --no-analytics --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([^+\s]+)').Matches[0].Groups[1].Value
+          $name = "HoTSync-windows-$v"
+          New-Item -ItemType Directory -Force out | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "out/$name.zip"
+          $h = (Get-FileHash "out/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name.zip" | Out-File -Encoding ascii out/SHA256SUMS
+          "version=$v`ncommit=$env:GITHUB_SHA`nref=$env:GITHUB_REF`nbuilt=$((Get-Date).ToUniversalTime().ToString('o'))`nrun=$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" | Out-File -Encoding ascii out/BUILD.txt
+          "name=$name" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: out/
+          retention-days: 14
+      - name: Publish to the windows-build branch
+        shell: bash
+        run: |
+          cp -r out "$RUNNER_TEMP/out"
+          git config user.name "hot-sync-ci"; git config user.email "ci@invalid"
+          git checkout --orphan windows-build
+          git rm -rq --cached . ; git clean -fdxq
+          cp "$RUNNER_TEMP"/out/* .
+          git add -A && git commit -qm "Windows build of $GITHUB_SHA"
+          git push -f origin windows-build

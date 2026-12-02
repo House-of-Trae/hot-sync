@@ -1,5 +1,6 @@
 import 'dart:io' show Platform;
 import 'package:device_info_plus/device_info_plus.dart';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'api.dart';
@@ -10,6 +11,7 @@ import 'controls.dart';
 import 'lock.dart';
 import 'models.dart';
 import 'panic.dart';
+import 'platform.dart';
 import 'package:hotsync_device/hotsync_device.dart';
 import 'screens/approvals.dart';
 import 'screens/backup_screen.dart';
@@ -29,7 +31,9 @@ class HotSyncApp extends StatelessWidget {
   const HotSyncApp({super.key});
   @override
   Widget build(BuildContext context) =>
-      MaterialApp(title: 'HoT Sync', theme: Brand.dark(), darkTheme: Brand.dark(), debugShowCheckedModeBanner: false, home: const Root());
+      MaterialApp(title: 'HoT Sync', theme: Brand.dark(), darkTheme: Brand.dark(), debugShowCheckedModeBanner: false, home: const Root(),
+          // Windows: let the mouse drag lists too, so pull-to-refresh works without a touch screen.
+          scrollBehavior: const MaterialScrollBehavior().copyWith(dragDevices: PointerDeviceKind.values.toSet()));
 }
 
 enum Stage { starting, signedOut, locked, ready, panic }
@@ -69,7 +73,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (s == AppLifecycleState.resumed && _panicReady) _checkPanic();   // 0.6.0: before anything else, the app lock included
     if (lock.promptActive) return;   // our own fingerprint prompt pausing/resuming the app: not the user leaving
-    if (s == AppLifecycleState.paused) lock.backgrounded();
+    // Android: paused. Windows: minimised is "hidden" (desktop apps never pause).
+    if (s == AppLifecycleState.paused || s == AppLifecycleState.hidden) lock.backgrounded();
     if (s == AppLifecycleState.resumed && stage == Stage.ready && lockOn && lock.needsUnlockOnResume()) {
       setState(() => stage = Stage.locked);
       WidgetsBinding.instance.addPostFrameCallback((_) => _unlock());
@@ -89,15 +94,17 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
       wipeBackupKey: BackupStore.deleteKey,
       backupCodeConfirmed: BackupStore.codeConfirmed,
     ));
-    _panicReady = true;
-    if (await _checkPanic()) return;
+    _panicReady = Device.android;   // panic button, backups and background jobs are Android-only
+    if (_panicReady && await _checkPanic()) return;
     controls = Controls(api, lock, onChanged: _load, onSignedOut: (m) => setState(() { stage = Stage.signedOut; signInError = m; summary = null; }));
     deviceName = await _deviceName();
     deviceId = await auth.deviceId;
     lockOn = await auth.lockEnabled;
     // Keep the daily backup registered (idempotent) once backups are set up.
-    if ((await BackupStore.enabled()).isNotEmpty) { scheduleDailyBackup().catchError((_) {}); }
-    flushPendingReport(appVersion: version).catchError((_) {});
+    if (Device.android) {
+      if ((await BackupStore.enabled()).isNotEmpty) { scheduleDailyBackup().catchError((_) {}); }
+      flushPendingReport(appVersion: version).catchError((_) {});
+    }
     lockAvailable = await lock.available();
     if (await auth.isSignedIn && await auth.deviceId != null) {
       if (!lockOn) { setState(() => stage = Stage.ready); _load(); return; }
@@ -143,8 +150,9 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   Future<String> _deviceName() async {
     try {
       if (Platform.isAndroid) { final a = await DeviceInfoPlugin().androidInfo; return '${a.manufacturer} ${a.model}'.trim(); }
+      if (Platform.isWindows) { final w = await DeviceInfoPlugin().windowsInfo; return w.computerName; }
     } catch (_) {}
-    return 'Phone';
+    return Device.desktop ? 'Computer' : 'Phone';
   }
 
   Future<void> _unlock({bool manual = false}) async {
@@ -159,17 +167,18 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     setState(() { busy = true; signInError = null; });
     try {
       await auth.signIn();
-      await api.registerDevice(name: deviceName ?? 'Phone', platform: Platform.isAndroid ? 'android' : '');
+      await api.registerDevice(name: deviceName ?? 'Phone', platform: Device.platform);
       deviceId = await auth.deviceId;
       // 0.1.2: switch the app lock on now, so the user sees it works (Mr. Byrne: "didn't ask me about fingerprint").
       lockAvailable = await lock.available();
       if (!lockAvailable) {
-        notice = 'Your phone has no screen lock, so HoT Sync can\'t be locked. Set one in Android settings.';
-      } else if (await lock.unlock(reason: 'Confirm your fingerprint to lock HoT Sync')) {
+        notice = Device.windows ? 'Windows Hello isn\'t set up, so HoT Sync can\'t be locked. Set it up in Windows Settings → Accounts → Sign-in options.'
+                                : 'Your phone has no screen lock, so HoT Sync can\'t be locked. Set one in Android settings.';
+      } else if (await lock.unlock(reason: 'Confirm your ${Device.unlockWord} to lock HoT Sync')) {
         await auth.setLockEnabled(true); lockOn = true;
-        notice = 'App lock is on: HoT Sync asks for your fingerprint when you open it.';
+        notice = 'App lock is on: HoT Sync asks for your ${Device.unlockWord} when you open it.';
       } else {
-        notice = 'App lock is on. If the fingerprint didn\'t work, HoT Sync will ask again next time.';
+        notice = 'App lock is on. If ${Device.unlockWord} didn\'t work, HoT Sync will ask again next time.';
       }
       setState(() => stage = Stage.ready);
       _load();
@@ -200,7 +209,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   /// Turning the lock off needs the fingerprint first; turning it on just confirms it works.
   Future<bool> _setLock(bool on) async {
-    if (!await lock.unlock(reason: on ? 'Confirm your fingerprint to lock HoT Sync' : 'Confirm it\'s you to turn the app lock off')) return false;
+    if (!await lock.unlock(reason: on ? 'Confirm your ${Device.unlockWord} to lock HoT Sync' : 'Confirm it\'s you to turn the app lock off')) return false;
     await auth.setLockEnabled(on);
     setState(() => lockOn = on);
     return true;
@@ -252,11 +261,22 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
                   name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
                   lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock, panic: panic))))),
           ('Services', Icons.dns_outlined, ServicesScreen(api: api, controls: controls, canOperate: s?.canOperate ?? false)),
-          ('Backup', Icons.backup_outlined, BackupScreen(lock: lock, deviceName: deviceName ?? 'Phone', deviceId: deviceId ?? '', appVersion: version)),
+          if (Device.android) ('Backup', Icons.backup_outlined, BackupScreen(lock: lock, deviceName: deviceName ?? 'Phone', deviceId: deviceId ?? '', appVersion: version)),
           if (admin) ('Approvals', Icons.fact_check_outlined, ApprovalsScreen(api: api, controls: controls)),
           if (admin) ('Updates', Icons.system_update_alt, UpdatesScreen(api: api, controls: controls)),
         ];
         final i = tab < pages.length ? tab : 0;
+        // Wide window (Windows): navigation down the side instead of along the bottom.
+        if (MediaQuery.sizeOf(context).width >= 720) {
+          return Scaffold(body: Row(children: [
+            NavigationRail(
+              selectedIndex: i, backgroundColor: Brand.navy, indicatorColor: Brand.blue.withValues(alpha: 0.25),
+              labelType: NavigationRailLabelType.all, onDestinationSelected: (n) => setState(() => tab = n),
+              destinations: [for (final p in pages) NavigationRailDestination(icon: Icon(p.$2), label: Text(p.$1))],
+            ),
+            Expanded(child: pages[i].$3),
+          ]));
+        }
         return Scaffold(
           body: pages[i].$3,
           bottomNavigationBar: NavigationBar(

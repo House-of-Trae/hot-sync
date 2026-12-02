@@ -1,18 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/services.dart';
+import 'dart:io' show Platform;
 import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'config.dart';
+import 'oidc.dart';
 
-/// Sign-in with Keycloak (Authorization Code + PKCE via the system browser, so MFA/passkeys work exactly as on the web).
-/// The refresh (offline) token and the device id live in Android Keystore-backed secure storage, never in plain prefs.
+/// Sign-in with Keycloak (Authorization Code + PKCE via the system browser, so MFA/passkeys work exactly as on the web):
+/// AppAuth on Android, a loopback redirect on Windows ([OidcFlow]). The refresh (offline) token and the device id live
+/// in secure storage (Android Keystore; Windows DPAPI, this user only), never in plain prefs.
 class AuthService {
-  AuthService({FlutterAppAuth? appAuth, FlutterSecureStorage? storage})
-      : _appAuth = appAuth ?? const FlutterAppAuth(),
+  AuthService({FlutterAppAuth? appAuth, OidcFlow? flow, FlutterSecureStorage? storage})
+      : _flow = flow ?? (appAuth != null || Platform.isAndroid || Platform.isIOS ? AppAuthFlow(appAuth) : LoopbackFlow()),
         _storage = storage ?? const FlutterSecureStorage(aOptions: AndroidOptions());   // v11 default: Keystore-wrapped AES-GCM
 
-  final FlutterAppAuth _appAuth;
+  final OidcFlow _flow;
   final FlutterSecureStorage _storage;
   String? _accessToken;
   DateTime? _accessExpiry;
@@ -28,11 +29,8 @@ class AuthService {
   Future<void> setLockEnabled(bool on) => _storage.write(key: 'lock_enabled', value: on ? 'true' : 'false');
 
   Future<void> signIn() async {
-    final r = await _appAuth.authorizeAndExchangeCode(AuthorizationTokenRequest(
-      AppConfig.clientId, AppConfig.redirectUrl,
-      issuer: AppConfig.issuer, scopes: AppConfig.scopes, promptValues: const ['login'],
-    ));
-    await _store(r.accessToken, r.accessTokenExpirationDateTime, r.refreshToken, r.idToken);
+    final r = await _flow.signIn();
+    await _store(r.access, r.expiry, r.refresh, r.idToken);
     final claims = _claims(r.idToken);
     await _storage.write(key: _kName, value: (claims['name'] ?? claims['preferred_username'] ?? '').toString());
   }
@@ -58,21 +56,19 @@ class AuthService {
     final refresh = await _storage.read(key: _kRefresh);
     if (refresh == null) throw const SignedOut('Not signed in');
     try {
-      final r = await _appAuth.token(TokenRequest(AppConfig.clientId, AppConfig.redirectUrl,
-          issuer: AppConfig.issuer, refreshToken: refresh, scopes: AppConfig.scopes));
-      await _store(r.accessToken, r.accessTokenExpirationDateTime, r.refreshToken ?? refresh, r.idToken);
-      _sharedToken = r.accessToken; _sharedExpiry = r.accessTokenExpirationDateTime;
-      return r.accessToken!;
-    } on FlutterAppAuthPlatformException catch (e) {
+      final r = await _flow.refresh(refresh);
+      await _store(r.access, r.expiry, r.refresh ?? refresh, r.idToken);
+      _sharedToken = r.access; _sharedExpiry = r.expiry;
+      return r.access!;
+    } on OidcRejected catch (e) {
       // Only Keycloak saying the sign-in is no longer valid ends it. Anything else (no network, a busy plugin) is a
       // passing problem: keep the sign-in and let the screen show an error.
-      final err = e.platformErrorDetails.error;
-      if (err == 'invalid_grant' || err == 'unauthorized_client' || err == 'invalid_client') {
+      if (e.error == 'invalid_grant' || e.error == 'unauthorized_client' || e.error == 'invalid_client') {
         await signOutLocal();
         throw const SignedOut('Your session ended -- sign in again');
       }
       throw const AuthUnavailable();
-    } on PlatformException {
+    } on AuthUnavailableError {
       throw const AuthUnavailable();
     }
   }
