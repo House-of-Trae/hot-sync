@@ -108,3 +108,18 @@ class AppUpdate {
         newerVersions: (u['versions'] as num?)?.toInt() ?? 0);
   }
 }
+
+/// /api/mobile/devices -- the signed-in user's own devices (HoT Sync on phones and PCs).
+class DeviceItem {
+  final String id, name, platform, appVersion;
+  final DateTime? createdAt, lastSeenAt, revokedAt, lastBackupAt;
+  final bool current;
+  DeviceItem({required this.id, required this.name, this.platform = '', this.appVersion = '', this.createdAt, this.lastSeenAt,
+      this.revokedAt, this.lastBackupAt, this.current = false});
+  bool get removed => revokedAt != null;
+  static DateTime? _t(dynamic v) => v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+  factory DeviceItem.fromJson(Map j) => DeviceItem(
+        id: '${j['id'] ?? ''}', name: '${j['name'] ?? 'Device'}', platform: '${j['platform'] ?? ''}',
+        appVersion: '${j['app_version'] ?? ''}', createdAt: _t(j['created_at']), lastSeenAt: _t(j['last_seen_at']),
+        revokedAt: _t(j['revoked_at']), lastBackupAt: _t(j['last_backup_at']), current: j['current'] == true);
+}

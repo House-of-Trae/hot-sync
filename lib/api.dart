@@ -104,6 +104,15 @@ class Api {
   Future<Map<String, dynamic>> me() async =>
       _check(await _http.get(Uri.parse('${AppConfig.pnBaseUrl}/api/mobile/me'), headers: await _headers()));
 
+  /// The signed-in user's own devices; [DeviceItem.current] marks this one.
+  Future<List<DeviceItem>> devices() async {
+    final b = await _check(await _http.get(_u('/api/mobile/devices'), headers: await _headers()));
+    return [for (final d in (b['devices'] as List? ?? [])) DeviceItem.fromJson(d as Map)];
+  }
+
+  /// Remove another of the user's devices (a lost phone, an old PC). PN only removes the user's own devices.
+  Future<void> removeDevice(String id) async => _check(await _http.delete(_u('/api/mobile/devices/$id'), headers: await _headers()));
+
   /// Remove THIS device (sign-out that also cuts the device off in PN).
   Future<void> removeThisDevice() async {
     final id = await auth.deviceId;

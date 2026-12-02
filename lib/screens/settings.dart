@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:hotsync_device/hotsync_device.dart';
 import '../panic.dart';
 import '../platform.dart';
+import '../controls.dart';
+import 'devices.dart';
 import 'help.dart';
 import '../theme.dart';
 
@@ -11,8 +13,9 @@ class SettingsScreen extends StatefulWidget {
   final bool lockOn, lockAvailable;
   final Future<bool> Function(bool on) onLockChanged;
   final PanicService? panic;
+  final Controls? controls;
   const SettingsScreen({super.key, this.name, this.role, this.deviceName, this.appVersion, required this.onSignOut,
-      required this.lockOn, required this.lockAvailable, required this.onLockChanged, this.panic});
+      required this.lockOn, required this.lockAvailable, required this.onLockChanged, this.panic, this.controls});
   @override
   State<SettingsScreen> createState() => _SettingsState();
 }
@@ -83,6 +86,12 @@ class _SettingsState extends State<SettingsScreen> {
           const Divider(height: 1),
           ListTile(leading: Icon(Device.desktop ? Icons.computer : Icons.phone_android), title: Text(w.deviceName ?? 'This device'),
               subtitle: const Text('Listed in PrivateNexus under Admin → Devices')),
+          if (w.controls != null) ...[
+            const Divider(height: 1),
+            ListTile(leading: const Icon(Icons.devices_other), title: const Text('Your devices'),
+                subtitle: const Text('Your phones and computers with HoT Sync; remove a lost one'), trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicesScreen(controls: w.controls!)))),
+          ],
         ])),
         const SizedBox(height: 12),
         Card(child: SwitchListTile(

@@ -259,7 +259,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
               onDismissNotice: () => setState(() => notice = null), onRefresh: _load,
               onSettings: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(
                   name: name, role: role, deviceName: deviceName, appVersion: version, onSignOut: _signOut,
-                  lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock, panic: panic))))),
+                  lockOn: lockOn, lockAvailable: lockAvailable, onLockChanged: _setLock, panic: panic, controls: controls))))),
           ('Services', Icons.dns_outlined, ServicesScreen(api: api, controls: controls, canOperate: s?.canOperate ?? false)),
           if (Device.android) ('Backup', Icons.backup_outlined, BackupScreen(lock: lock, deviceName: deviceName ?? 'Phone', deviceId: deviceId ?? '', appVersion: version)),
           if (admin) ('Approvals', Icons.fact_check_outlined, ApprovalsScreen(api: api, controls: controls)),
